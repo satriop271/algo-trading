@@ -1,13 +1,14 @@
 """
-Five-arm ORB live monitor (M30 only — H1 arms on hold):
+Six-arm ORB live monitor (M30 only — H1 arms on hold):
   CTRL-M30         — trailing_m30        (breakeven lock, control arm)
   TRAILPEAK-M30    — trail_peak_m30      (1R trailing peak)
   TIGHTRAIL-M30    — trail_tight_m30     (trail_peak + tighten to 0.25R once profit >= 2R)
   STEPTRAIL-M30    — trail_step_m30      (trail_peak + tighten to 0.25R once profit >= 1.5R)
   BODYSTEP-M30     — trail_step_body_m30 (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
+  CLOSEBREAK-M30   — close_breakout_m30  (enter when 14:30 bar closes through OR, stop=OR+35%)
 
 CTRL-M30 is the live reference. H1 arms are paused pending further research.
-Do not treat the five arms as independent strategies.
+Do not treat the arms as independent strategies.
 
 Usage:
     python -m orb.live_monitor                  # DRY_RUN=True (default, safe)
@@ -25,7 +26,7 @@ import MetaTrader5 as mt5
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1, TRAIL_TIGHT_M30, TRAIL_STEP_M30, TRAIL_STEP_BODY_M30
+from orb.configs import TRAILING_M30, TRAIL_PEAK_M30, TRAIL_TIGHT_M30, TRAIL_STEP_M30, TRAIL_STEP_BODY_M30, CLOSE_BREAKOUT_M30
 
 # ---------------------------------------------------------------------------
 # Safety flag — default TRUE, must be explicitly overridden on the command line
@@ -119,6 +120,23 @@ STRATEGIES = {
         "stop_fraction":        None,
         "state_file":           "orb_state_bodystep_m30.json",
         "role":                 "EXPERIMENT",
+    },
+    # CLOSEBREAK uses a different state machine (process_bar_closebreak):
+    # watches 14:30 bar close for breakout through OR, enters at 15:00 open
+    "CLOSEBREAK-M30": {
+        "timeframe":                TF_MAP["M30"],
+        "session_open_hour":        CLOSE_BREAKOUT_M30["session_open_hour"],
+        "end_of_session_hour":      CLOSE_BREAKOUT_M30["end_of_session_hour"],
+        "breakeven_trigger_r":      CLOSE_BREAKOUT_M30["breakeven_trigger_r"],
+        "trail_peak":               True,
+        "trail_r":                  CLOSE_BREAKOUT_M30["trail_r"],
+        "trail_r_tight":            CLOSE_BREAKOUT_M30["trail_r_tight"],
+        "trail_switch_r":           CLOSE_BREAKOUT_M30["trail_switch_r"],
+        "min_or_body_ratio":        CLOSE_BREAKOUT_M30["min_or_body_ratio"],
+        "close_break_stop_fraction": CLOSE_BREAKOUT_M30["close_break_stop_fraction"],
+        "state_file":               "orb_state_closebreak_m30.json",
+        "role":                     "EXPERIMENT",
+        "close_breakout":           True,
     },
 }
 
@@ -394,22 +412,223 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
 
 
 # ---------------------------------------------------------------------------
+# Close-breakout bar processor — different state machine from process_bar:
+#   14:00 bar → record OR, set waiting_for_breakout=True
+#   14:30 bar → if close breaks OR high/low, set waiting_for_closebreak_entry=True
+#   15:00 bar → enter at open, stop = OR_low + frac*OR_range (LONG) or inverse (SHORT)
+# ---------------------------------------------------------------------------
+
+def load_state_closebreak(state_file):
+    if os.path.exists(state_file):
+        with open(state_file) as f:
+            return json.load(f)
+    return {
+        "last_processed_bar": None, "open_position": None,
+        "or_open": None, "or_close": None, "or_high": None, "or_low": None,
+        "or_recorded_date": None,
+        "waiting_for_breakout": False,
+        "waiting_for_closebreak_entry": False,
+        "closebreak_side": None,
+        "virtual_aum": 25000.0,
+    }
+
+
+def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_hour,
+                            breakeven_trigger_r, trail_r, trail_r_tight, trail_switch_r,
+                            min_or_body_ratio, close_break_stop_fraction):
+    bar_time = datetime.utcfromtimestamp(int(bar["time"]))
+    bar_key  = bar_time.isoformat()
+
+    if state["last_processed_bar"] == bar_key:
+        return state
+
+    state["last_processed_bar"] = bar_key
+    hour      = bar_time.hour
+    minute    = bar_time.minute
+    today_str = bar_time.date().isoformat()
+
+    # --- manage open position (same trail logic as standard arms) ---
+    if state["open_position"] is not None:
+        pos               = state["open_position"]
+        side              = pos["side"]
+        current_stop      = pos["current_stop"]
+        initial_stop_dist = pos["initial_stop_dist"]
+        entry             = pos["entry"]
+
+        if side == 1:
+            adverse   = (entry - bar["low"])  / initial_stop_dist
+            favorable = (bar["high"] - entry) / initial_stop_dist
+        else:
+            adverse   = (bar["high"] - entry) / initial_stop_dist
+            favorable = (entry - bar["low"])  / initial_stop_dist
+        pos["mae_r"] = max(pos["mae_r"], adverse)
+        pos["mfe_r"] = max(pos["mfe_r"], favorable)
+
+        hit_stop       = (side == 1 and bar["low"] <= current_stop) or \
+                         (side == -1 and bar["high"] >= current_stop)
+        is_session_end = hour >= end_of_session_hour
+
+        if hit_stop or is_session_end:
+            exit_price   = current_stop if hit_stop else bar["close"]
+            pnl_per_unit = side * (exit_price - entry)
+            dollar_pnl   = pnl_per_unit * pos["size"]
+            state["virtual_aum"] += dollar_pnl
+            reason = "stop hit" if hit_stop else "session end"
+            log(tag, f"EXIT: side={'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
+                f"exit={exit_price:.2f} reason={reason} pnl_per_unit={pnl_per_unit:.2f} "
+                f"size={pos['size']} virtual_aum now ${state['virtual_aum']:,.2f}")
+            log_trade(tag, bar_time, pos, exit_price, reason, dollar_pnl, state["virtual_aum"])
+            if not DRY_RUN:
+                log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED.")
+            state["open_position"] = None
+        else:
+            if not pos["breakeven_triggered"]:
+                triggered = (
+                    (side == 1 and bar["high"] >= entry + breakeven_trigger_r * initial_stop_dist) or
+                    (side == -1 and bar["low"]  <= entry - breakeven_trigger_r * initial_stop_dist)
+                )
+                if triggered:
+                    pos["breakeven_triggered"] = True
+                    pos["peak_price"] = bar["high"] if side == 1 else bar["low"]
+                    log(tag, f"Trail-peak trigger: peak_price set to {pos['peak_price']:.2f}")
+
+            if pos["breakeven_triggered"]:
+                profit_r   = side * (pos["peak_price"] - entry) / initial_stop_dist
+                eff_trail_r = (trail_r_tight if (trail_r_tight is not None and profit_r >= trail_switch_r) else trail_r)
+                if side == 1:
+                    pos["peak_price"]   = max(pos["peak_price"], bar["high"])
+                    new_stop            = pos["peak_price"] - eff_trail_r * initial_stop_dist
+                    pos["current_stop"] = max(pos["current_stop"], new_stop)
+                else:
+                    pos["peak_price"]   = min(pos["peak_price"], bar["low"])
+                    new_stop            = pos["peak_price"] + eff_trail_r * initial_stop_dist
+                    pos["current_stop"] = min(pos["current_stop"], new_stop)
+
+            state["open_position"] = pos
+
+    # --- step 1: record OR bar at session open (14:00) ---
+    if hour == session_open_hour and minute == 0:
+        state["or_open"]                      = float(bar["open"])
+        state["or_close"]                     = float(bar["close"])
+        state["or_high"]                      = float(bar["high"])
+        state["or_low"]                       = float(bar["low"])
+        state["or_recorded_date"]             = today_str
+        state["waiting_for_breakout"]         = True
+        state["waiting_for_closebreak_entry"] = False
+        state["closebreak_side"]              = None
+        log(tag, f"OR recorded {today_str}: O={bar['open']:.2f} H={bar['high']:.2f} "
+            f"L={bar['low']:.2f} C={bar['close']:.2f}")
+
+        # body ratio filter on OR bar
+        or_range = state["or_high"] - state["or_low"]
+        if min_or_body_ratio is not None and or_range > 0:
+            or_body = abs(state["or_close"] - state["or_open"])
+            if or_body / or_range < min_or_body_ratio:
+                log(tag, f"OR skipped: body ratio {or_body/or_range:.3f} < {min_or_body_ratio} (doji)")
+                state["waiting_for_breakout"] = False
+
+    # --- step 2: watch the breakout bar (14:30 = window=1) ---
+    elif (state.get("waiting_for_breakout") and
+          state["or_recorded_date"] == today_str and
+          state["open_position"] is None):
+        state["waiting_for_breakout"] = False  # only one bar to watch
+        or_high = state["or_high"]
+        or_low  = state["or_low"]
+        if bar["close"] > or_high:
+            state["closebreak_side"]              = 1
+            state["waiting_for_closebreak_entry"] = True
+            log(tag, f"Breakout LONG: 14:30 bar closed {bar['close']:.2f} > OR high {or_high:.2f}")
+        elif bar["close"] < or_low:
+            state["closebreak_side"]              = -1
+            state["waiting_for_closebreak_entry"] = True
+            log(tag, f"Breakout SHORT: 14:30 bar closed {bar['close']:.2f} < OR low {or_low:.2f}")
+        else:
+            log(tag, f"No breakout: 14:30 bar closed {bar['close']:.2f} inside OR [{or_low:.2f}, {or_high:.2f}]")
+
+    # --- step 3: enter at 15:00 open (bar after breakout bar) ---
+    elif (state.get("waiting_for_closebreak_entry") and
+          state["or_recorded_date"] == today_str and
+          state["open_position"] is None):
+        state["waiting_for_closebreak_entry"] = False
+        side     = state["closebreak_side"]
+        or_high  = state["or_high"]
+        or_low   = state["or_low"]
+        or_range = or_high - or_low
+        entry    = float(bar["open"])
+
+        frac = close_break_stop_fraction if close_break_stop_fraction is not None else 0.0
+        if side == 1:
+            stop_price = or_low + frac * or_range
+        else:
+            stop_price = or_high - frac * or_range
+
+        # guard: stop must be on losing side of entry
+        if (side == 1 and stop_price >= entry) or (side == -1 and stop_price <= entry):
+            log(tag, f"Signal skipped: stop {stop_price:.2f} not behind entry {entry:.2f}")
+        else:
+            stop_dist = abs(entry - stop_price)
+            if stop_dist < entry * MIN_STOP_PCT:
+                log(tag, f"Signal skipped: stop_dist {stop_dist:.2f} below floor")
+            else:
+                aum    = state["virtual_aum"]
+                shares = float(np.floor(min(aum * RISK / stop_dist, MAX_LEV * aum / entry)))
+                if shares <= 0:
+                    log(tag, f"Signal skipped: size rounds to 0 (equity=${aum:,.2f} stop_dist={stop_dist:.2f})")
+                elif (side == 1 and bar["low"] <= stop_price) or (side == -1 and bar["high"] >= stop_price):
+                    pnl_per_unit = side * (stop_price - entry)
+                    dollar_pnl   = pnl_per_unit * shares
+                    state["virtual_aum"] += dollar_pnl
+                    log(tag, f"ENTRY+STOP on entry bar: {'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
+                        f"stop={stop_price:.2f} size={shares} — stopped immediately, pnl={dollar_pnl:.2f}")
+                    pos = {
+                        "side": side, "entry": entry, "current_stop": stop_price,
+                        "initial_stop_dist": stop_dist, "size": shares,
+                        "breakeven_triggered": False, "peak_price": entry,
+                        "mae_r": stop_dist / stop_dist, "mfe_r": 0.0,
+                        "entry_bar_time": int(bar["time"]),
+                        "or_open": state["or_open"], "or_close": state["or_close"],
+                        "or_high": or_high, "or_low": or_low,
+                    }
+                    log_trade(tag, bar_time, pos, stop_price, "stop hit on entry bar", dollar_pnl, state["virtual_aum"])
+                else:
+                    log(tag, f"ENTRY: {'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
+                        f"stop={stop_price:.2f} (OR+{frac:.0%}) stop_dist={stop_dist:.0f} "
+                        f"size={shares} equity=${aum:,.2f}")
+                    if not DRY_RUN:
+                        log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED.")
+                    state["open_position"] = {
+                        "side": side, "entry": entry, "current_stop": stop_price,
+                        "initial_stop_dist": stop_dist, "size": shares,
+                        "breakeven_triggered": False, "peak_price": entry,
+                        "mae_r": 0.0, "mfe_r": 0.0,
+                        "entry_bar_time": int(bar["time"]),
+                        "or_open": state["or_open"], "or_close": state["or_close"],
+                        "or_high": or_high, "or_low": or_low,
+                    }
+
+    return state
+
+
+# ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
 
 def main_loop():
-    states    = {tag: load_state(cfg["state_file"]) for tag, cfg in STRATEGIES.items()}
+    states = {}
+    for tag, cfg in STRATEGIES.items():
+        if cfg.get("close_breakout"):
+            states[tag] = load_state_closebreak(cfg["state_file"])
+        else:
+            states[tag] = load_state(cfg["state_file"])
     last_keys = {tag: states[tag].get("last_processed_bar") for tag in STRATEGIES}
 
-    log("SYS", f"=== ORB five-arm monitor starting (M30 only) === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
+    log("SYS", f"=== ORB six-arm monitor starting (M30 only) === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
     if DRY_RUN:
         log("SYS", "DRY_RUN=True: logging only, no real orders.")
-    log("SYS", "Arms: CTRL-M30 = breakeven-lock (reference). TRAILPEAK-M30 = trail 1R. TIGHTRAIL-M30 = tighten 0.25R@+2R. STEPTRAIL-M30 = tighten 0.25R@+1.5R. BODYSTEP-M30 = STEPTRAIL + skip doji OR (body/range>=0.20). H1 on hold.")
-    log("SYS", "Purpose: confirm whether trail-peak and fracstop advantages hold live. Not six independent strategies.")
+    log("SYS", "Arms: CTRL-M30=breakeven-lock(ref) | TRAILPEAK=trail1R | TIGHTRAIL=0.25R@2R | STEPTRAIL=0.25R@1.5R | BODYSTEP=STEPTRAIL+body>=0.20 | CLOSEBREAK=close-breakout+OR+35%stop. H1 on hold.")
     for tag, cfg in STRATEGIES.items():
-        frac_str = f" stop_frac={cfg['stop_fraction']}" if cfg.get("stop_fraction") else ""
-        log("SYS", f"  [{cfg['role']:10s}] {tag}: tf={cfg['timeframe']} "
-            f"session={cfg['session_open_hour']}:00 trail_peak={cfg['trail_peak']}{frac_str}")
+        log("SYS", f"  [{cfg['role']:10s}] {tag}: session={cfg['session_open_hour']}:00 "
+            f"close_breakout={cfg.get('close_breakout', False)}")
 
     while True:
         if not mt5.initialize():
@@ -425,15 +644,25 @@ def main_loop():
         for tag, cfg in STRATEGIES.items():
             bar = get_latest_closed_bar(SYMBOL, cfg["timeframe"])
             if bar is not None:
-                states[tag] = process_bar(
-                    tag, bar, states[tag],
-                    cfg["session_open_hour"], cfg["end_of_session_hour"],
-                    cfg["breakeven_trigger_r"], cfg["trail_peak"], cfg["trail_r"],
-                    cfg.get("stop_fraction"),
-                    cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 2.0),
-                    cfg.get("trail_steps"),
-                    cfg.get("min_or_body_ratio"),
-                )
+                if cfg.get("close_breakout"):
+                    states[tag] = process_bar_closebreak(
+                        tag, bar, states[tag],
+                        cfg["session_open_hour"], cfg["end_of_session_hour"],
+                        cfg["breakeven_trigger_r"], cfg["trail_r"],
+                        cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 1.0),
+                        cfg.get("min_or_body_ratio"),
+                        cfg.get("close_break_stop_fraction"),
+                    )
+                else:
+                    states[tag] = process_bar(
+                        tag, bar, states[tag],
+                        cfg["session_open_hour"], cfg["end_of_session_hour"],
+                        cfg["breakeven_trigger_r"], cfg["trail_peak"], cfg["trail_r"],
+                        cfg.get("stop_fraction"),
+                        cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 2.0),
+                        cfg.get("trail_steps"),
+                        cfg.get("min_or_body_ratio"),
+                    )
                 if states[tag]["last_processed_bar"] != last_keys[tag]:
                     save_state(cfg["state_file"], states[tag])
                     last_keys[tag] = states[tag]["last_processed_bar"]

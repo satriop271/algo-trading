@@ -113,6 +113,14 @@ def build_setups(df, cfg):
     max_or_range      = cfg.get("max_or_range", None)
     # OR body ratio filter — skip doji OR bars (body/range < threshold)
     min_or_body_ratio = cfg.get("min_or_body_ratio", None)
+    # close-breakout entry: wait for a bar to close through OR high/low, enter next bar open
+    close_breakout              = cfg.get("close_breakout", False)
+    breakout_window             = cfg.get("breakout_window", 6)      # max bars to watch after OR
+    close_break_or_stop         = cfg.get("close_break_or_stop", False)     # use OR low/high as stop instead of breakout bar
+    close_break_stop_fraction   = cfg.get("close_break_stop_fraction", None)  # fractional stop within OR: 0=OR edge, 0.5=OR mid
+    min_breakout_body_ratio     = cfg.get("min_breakout_body_ratio", None)  # skip if breakout bar body/range < threshold
+    min_breakout_margin         = cfg.get("min_breakout_margin", None)      # close must be >= N pts beyond OR level
+    require_breakout_bar_dir    = cfg.get("require_breakout_bar_direction", False)  # breakout bar must close bullish(LONG)/bearish(SHORT)
 
     df = df.copy()
     df["_hour"] = df.index.hour
@@ -203,7 +211,61 @@ def build_setups(df, cfg):
         if len(rest) < min_rod + (1 if req_confirm else 0):
             continue
 
-        if req_confirm:
+        if close_breakout:
+            # watch up to breakout_window bars for a close outside the OR range
+            watch = rest.iloc[:breakout_window]
+            breakout_bar = None
+            breakout_side = None
+            for _, wbar in watch.iterrows():
+                if wbar["close"] > or_high:
+                    breakout_bar = wbar
+                    breakout_side = 1
+                    break
+                elif wbar["close"] < or_low:
+                    breakout_bar = wbar
+                    breakout_side = -1
+                    break
+            if breakout_bar is None:
+                rejected += 1
+                continue
+            # optional filters on the breakout bar itself
+            brk_range = breakout_bar["high"] - breakout_bar["low"]
+            if min_breakout_body_ratio is not None and brk_range > 0:
+                brk_body = abs(breakout_bar["close"] - breakout_bar["open"])
+                if brk_body / brk_range < min_breakout_body_ratio:
+                    rejected += 1
+                    continue
+            if min_breakout_margin is not None:
+                margin = (breakout_bar["close"] - or_high) if breakout_side == 1 else (or_low - breakout_bar["close"])
+                if margin < min_breakout_margin:
+                    rejected += 1
+                    continue
+            if require_breakout_bar_dir:
+                if breakout_side == 1 and breakout_bar["close"] <= breakout_bar["open"]:
+                    rejected += 1
+                    continue
+                if breakout_side == -1 and breakout_bar["close"] >= breakout_bar["open"]:
+                    rejected += 1
+                    continue
+            # entry bar = bar after the breakout bar
+            breakout_idx = rest.index.get_loc(breakout_bar.name)
+            if breakout_idx + 1 >= len(rest):
+                rejected += 1
+                continue
+            side         = breakout_side
+            entry_bar    = rest.iloc[breakout_idx + 1]
+            outcome_bars = rest.iloc[breakout_idx + 2:]
+            # stop placement
+            if close_break_or_stop:
+                if close_break_stop_fraction is not None:
+                    # fractional: 0 = OR edge, 0.5 = OR mid, 1.0 = opposite OR edge
+                    initial_stop = (or_low + close_break_stop_fraction * or_range) if side == 1 \
+                                   else (or_high - close_break_stop_fraction * or_range)
+                else:
+                    initial_stop = or_low if side == 1 else or_high
+            else:
+                initial_stop = breakout_bar["low"] if side == 1 else breakout_bar["high"]
+        elif req_confirm:
             candidate = rest.iloc[0]
             ok = (side == 1 and candidate["close"] > candidate["open"]) or \
                  (side == -1 and candidate["close"] < candidate["open"])
@@ -216,7 +278,7 @@ def build_setups(df, cfg):
             entry_bar    = rest.iloc[0]
             outcome_bars = rest.iloc[1:]
 
-        entry = or_close if entry_at_or_close else entry_bar["open"]
+        entry = entry_bar["open"]
         # guard: stop must be on the losing side of entry
         if side == 1 and initial_stop >= entry:
             rejected += 1
