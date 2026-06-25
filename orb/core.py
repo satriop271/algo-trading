@@ -103,10 +103,30 @@ def build_setups(df, cfg):
     trail_steps       = cfg.get("trail_steps", None)          # e.g. [(2.0, 0.5), (4.0, 0.25)]
     # option 5: time-based exit — exit if no new peak for N bars after trail triggered
     no_peak_exit_bars = cfg.get("no_peak_exit_bars", None)    # int: bars without new peak before exit
+    # option 3: ATR-based trail — trail at trail_atr_mult * ATR(period) behind peak
+    trail_atr_mult    = cfg.get("trail_atr_mult", None)       # e.g. 1.5; replaces trail_r * stop_dist when set
+    trail_atr_period  = cfg.get("trail_atr_period", 14)       # rolling ATR period (bars)
+    # ratchet lock: list of (profit_r_trigger, lock_r) — move stop to entry + lock_r*stop_dist at each threshold
+    ratchet_levels    = cfg.get("ratchet_levels", None)       # e.g. [(2.0, 1.0), (3.0, 2.0), (4.0, 3.0)]
+    # OR range filter — skip setups outside this band
+    min_or_range      = cfg.get("min_or_range", None)
+    max_or_range      = cfg.get("max_or_range", None)
+    # OR body ratio filter — skip doji OR bars (body/range < threshold)
+    min_or_body_ratio = cfg.get("min_or_body_ratio", None)
 
     df = df.copy()
     df["_hour"] = df.index.hour
     df["_date"] = df.index.date
+
+    if trail_atr_mult is not None:
+        tr = pd.concat([
+            df["high"] - df["low"],
+            (df["high"] - df["close"].shift()).abs(),
+            (df["low"]  - df["close"].shift()).abs(),
+        ], axis=1).max(axis=1)
+        df["_atr"] = tr.rolling(trail_atr_period).mean()
+    else:
+        df["_atr"] = np.nan
     session_open_hour = detect_session_hour(df)
     print(f"Detected session open hour: {session_open_hour}:00")
 
@@ -129,6 +149,14 @@ def build_setups(df, cfg):
         or_range = or_high - or_low
         if or_range == 0 or pd.isna(or_range):
             continue
+        if min_or_range is not None and or_range < min_or_range:
+            continue
+        if max_or_range is not None and or_range > max_or_range:
+            continue
+        if min_or_body_ratio is not None:
+            or_body = abs(or_bars["close"].iloc[-1] - or_bars["open"].iloc[0])
+            if or_range > 0 and or_body / or_range < min_or_body_ratio:
+                continue
 
         day_ts = pd.Timestamp(day)
         atr_val = atr_series.get(day_ts, np.nan) if atr_series is not None else np.nan
@@ -200,6 +228,9 @@ def build_setups(df, cfg):
         if stop_dist == 0:
             continue
 
+        # ATR at entry bar for option 3 trail
+        atr_at_entry = df.loc[entry_bar.name, "_atr"] if trail_atr_mult is not None else np.nan
+
         current_stop        = initial_stop
         breakeven_triggered = False
         peak_price          = entry   # tracks best price seen after trigger fires
@@ -244,24 +275,37 @@ def build_setups(df, cfg):
                 if breakeven_triggered:
                     if trail_peak:
                         profit_r    = side * (peak_price - entry) / stop_dist
-                        # option 4: step trail — pick trail_r from steps table
-                        if trail_steps:
-                            eff_trail_r = trail_r
-                            for thresh, r in sorted(trail_steps):
-                                if profit_r >= thresh:
-                                    eff_trail_r = r
+                        # option 3: ATR-based trail distance
+                        if trail_atr_mult is not None and not np.isnan(atr_at_entry):
+                            trail_dist = trail_atr_mult * atr_at_entry
                         else:
-                            use_tight   = (trail_r_tight is not None and profit_r >= trail_switch_r
-                                           and trail_r_tight * stop_dist >= min_trail_gap)
-                            eff_trail_r = trail_r_tight if use_tight else trail_r
+                            # option 4: step trail — pick trail_r from steps table
+                            if trail_steps:
+                                eff_trail_r = trail_r
+                                for thresh, r in sorted(trail_steps):
+                                    if profit_r >= thresh:
+                                        eff_trail_r = r
+                            else:
+                                use_tight   = (trail_r_tight is not None and profit_r >= trail_switch_r
+                                               and trail_r_tight * stop_dist >= min_trail_gap)
+                                eff_trail_r = trail_r_tight if use_tight else trail_r
+                            trail_dist = eff_trail_r * stop_dist
 
                         prev_peak = peak_price
                         if side == 1:
                             peak_price   = max(peak_price, bar["high"])
-                            current_stop = max(current_stop, peak_price - eff_trail_r * stop_dist)
+                            current_stop = max(current_stop, peak_price - trail_dist)
                         else:
                             peak_price   = min(peak_price, bar["low"])
-                            current_stop = min(current_stop, peak_price + eff_trail_r * stop_dist)
+                            current_stop = min(current_stop, peak_price + trail_dist)
+
+                        # ratchet: lock stop to entry + lock_r * stop_dist at profit thresholds
+                        if ratchet_levels:
+                            cur_profit_r = side * (bar["high"] - entry) / stop_dist if side == 1 else side * (bar["low"] - entry) / stop_dist
+                            for thresh, lock_r in sorted(ratchet_levels):
+                                if cur_profit_r >= thresh:
+                                    locked = entry + side * lock_r * stop_dist
+                                    current_stop = max(current_stop, locked) if side == 1 else min(current_stop, locked)
 
                         # option 5: time-based exit — exit if no new peak for N bars
                         if no_peak_exit_bars is not None:

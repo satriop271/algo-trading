@@ -92,6 +92,11 @@ TRAIL_STEP_M30 = dict(
     trail_steps=[(1.5, 0.25), (3.0, 0.1)],
 )
 
+TRAIL_STEP_BODY_M30 = dict(
+    **TRAIL_STEP_M30,
+    min_or_body_ratio=0.20,
+)
+
 FRACSTOP_M30 = dict(
     **TRAIL_PEAK_M30,
     stop_fraction=0.45,
@@ -122,6 +127,7 @@ CONFIGS = {
     "wick_reverse_h1":       dict(**TRAIL_PEAK_H1, wick_filter_threshold=0.40, wick_reverse=True),
     "trail_tight_m30":       TRAIL_TIGHT_M30,
     "trail_step_m30":        TRAIL_STEP_M30,
+    "trail_step_body_m30":   TRAIL_STEP_BODY_M30,
     "fracstop_m30":          FRACSTOP_M30,
     "fracstop_h1":           FRACSTOP_H1,
 }

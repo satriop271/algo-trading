@@ -1,13 +1,14 @@
 """
-Six-arm ORB live monitor:
-  CTRL-M30         — trailing_m30     (breakeven lock, control arm)
-  CTRL-H1          — trailing_h1      (breakeven lock, control arm)
-  TRAILPEAK-M30    — trail_peak_m30   (1R trailing peak)
-  TRAILPEAK-H1     — trail_peak_h1    (1R trailing peak)
-  TIGHTRAIL-M30    — trail_tight_m30  (trail_peak + tighten to 0.25R once profit >= 2R)
-  STEPTRAIL-M30    — trail_step_m30   (trail_peak + step: 0.25R at +1.5R profit, 0.1R at +3R profit)
+Seven-arm ORB live monitor:
+  CTRL-M30         — trailing_m30        (breakeven lock, control arm)
+  CTRL-H1          — trailing_h1         (breakeven lock, control arm)
+  TRAILPEAK-M30    — trail_peak_m30      (1R trailing peak)
+  TRAILPEAK-H1     — trail_peak_h1       (1R trailing peak)
+  TIGHTRAIL-M30    — trail_tight_m30     (trail_peak + tighten to 0.25R once profit >= 2R)
+  STEPTRAIL-M30    — trail_step_m30      (trail_peak + step: 0.25R at +1.5R profit, 0.1R at +3R profit)
+  BODYSTEP-M30     — trail_step_body_m30 (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
 
-Control arms are the live reference. Do not treat all six as independent strategies.
+Control arms are the live reference. Do not treat all seven as independent strategies.
 
 Usage:
     python -m orb.live_monitor                  # DRY_RUN=True (default, safe)
@@ -25,7 +26,7 @@ import MetaTrader5 as mt5
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1, TRAIL_TIGHT_M30, TRAIL_STEP_M30
+from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1, TRAIL_TIGHT_M30, TRAIL_STEP_M30, TRAIL_STEP_BODY_M30
 
 # ---------------------------------------------------------------------------
 # Safety flag — default TRUE, must be explicitly overridden on the command line
@@ -122,8 +123,24 @@ STRATEGIES = {
         "trail_r_tight":        None,
         "trail_switch_r":       2.0,
         "trail_steps":          TRAIL_STEP_M30["trail_steps"],
+        "min_or_body_ratio":    None,
         "stop_fraction":        None,
         "state_file":           "orb_state_steptrail_m30.json",
+        "role":                 "EXPERIMENT",
+    },
+    "BODYSTEP-M30": {
+        "timeframe":            TF_MAP["M30"],
+        "session_open_hour":    TRAIL_STEP_BODY_M30["session_open_hour"],
+        "end_of_session_hour":  TRAIL_STEP_BODY_M30["end_of_session_hour"],
+        "breakeven_trigger_r":  TRAIL_STEP_BODY_M30["breakeven_trigger_r"],
+        "trail_peak":           True,
+        "trail_r":              TRAIL_STEP_BODY_M30["trail_r"],
+        "trail_r_tight":        None,
+        "trail_switch_r":       2.0,
+        "trail_steps":          TRAIL_STEP_BODY_M30["trail_steps"],
+        "min_or_body_ratio":    TRAIL_STEP_BODY_M30["min_or_body_ratio"],
+        "stop_fraction":        None,
+        "state_file":           "orb_state_bodystep_m30.json",
         "role":                 "EXPERIMENT",
     },
 }
@@ -224,7 +241,8 @@ def get_latest_closed_bar(symbol, timeframe):
 
 def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                 breakeven_trigger_r, trail_peak, trail_r, stop_fraction=None,
-                trail_r_tight=None, trail_switch_r=2.0, trail_steps=None):
+                trail_r_tight=None, trail_switch_r=2.0, trail_steps=None,
+                min_or_body_ratio=None):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
 
@@ -334,6 +352,13 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
             side = -1
             stop_price = (or_high - stop_fraction * or_range) if stop_fraction is not None else or_high
 
+        # body ratio filter — skip doji OR bars
+        if side is not None and min_or_body_ratio is not None:
+            or_body = abs(or_close - or_open)
+            if or_range > 0 and or_body / or_range < min_or_body_ratio:
+                log(tag, f"Signal skipped: OR body ratio {or_body/or_range:.3f} < {min_or_body_ratio} (doji bar)")
+                side = None
+
         if side is not None:
             entry     = float(bar["open"])
             # guard: frac stop must remain on the losing side of entry
@@ -399,10 +424,10 @@ def main_loop():
     states    = {tag: load_state(cfg["state_file"]) for tag, cfg in STRATEGIES.items()}
     last_keys = {tag: states[tag].get("last_processed_bar") for tag in STRATEGIES}
 
-    log("SYS", f"=== ORB six-arm monitor starting === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
+    log("SYS", f"=== ORB seven-arm monitor starting === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
     if DRY_RUN:
         log("SYS", "DRY_RUN=True: logging only, no real orders.")
-    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock. TRAILPEAK-M30/H1 = trail 1R. TIGHTRAIL-M30 = tighten to 0.25R at +2R. STEPTRAIL-M30 = step 0.25R@+1.5R then 0.1R@+3R.")
+    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock. TRAILPEAK-M30/H1 = trail 1R. TIGHTRAIL-M30 = tighten 0.25R@+2R. STEPTRAIL-M30 = step 0.25R@+1.5R/0.1R@+3R. BODYSTEP-M30 = STEPTRAIL + skip doji OR (body/range>=0.20).")
     log("SYS", "Purpose: confirm whether trail-peak and fracstop advantages hold live. Not six independent strategies.")
     for tag, cfg in STRATEGIES.items():
         frac_str = f" stop_frac={cfg['stop_fraction']}" if cfg.get("stop_fraction") else ""
@@ -430,6 +455,7 @@ def main_loop():
                     cfg.get("stop_fraction"),
                     cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 2.0),
                     cfg.get("trail_steps"),
+                    cfg.get("min_or_body_ratio"),
                 )
                 if states[tag]["last_processed_bar"] != last_keys[tag]:
                     save_state(cfg["state_file"], states[tag])
