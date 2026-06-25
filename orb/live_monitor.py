@@ -1,11 +1,13 @@
 """
-Six-arm ORB live monitor (M30 only — H1 arms on hold):
-  CTRL-M30         — trailing_m30        (breakeven lock, control arm)
-  TRAILPEAK-M30    — trail_peak_m30      (1R trailing peak)
-  TIGHTRAIL-M30    — trail_tight_m30     (trail_peak + tighten to 0.25R once profit >= 2R)
-  STEPTRAIL-M30    — trail_step_m30      (trail_peak + tighten to 0.25R once profit >= 1.5R)
-  BODYSTEP-M30     — trail_step_body_m30 (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
-  CLOSEBREAK-M30   — close_breakout_m30  (enter when 14:30 bar closes through OR, stop=OR+35%)
+Eight-arm ORB live monitor (M30 only — H1 arms on hold):
+  CTRL-M30           — trailing_m30          (breakeven lock, control arm)
+  TRAILPEAK-M30      — trail_peak_m30        (1R trailing peak)
+  TIGHTRAIL-M30      — trail_tight_m30       (trail_peak + tighten to 0.25R once profit >= 2R)
+  STEPTRAIL-M30      — trail_step_m30        (trail_peak + tighten to 0.25R once profit >= 1.5R)
+  BODYSTEP-M30       — trail_step_body_m30   (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
+  CLOSEBREAK-W1-M30  — close_breakout_m30    (close-breakout window=1, OR+35% stop)
+  CLOSEBREAK-W2-M30  — close_breakout_w2_m30 (close-breakout window=2, OR+35% stop)
+  CLOSEBREAK-W3-M30  — close_breakout_w3_m30 (close-breakout window=3, OR+35% stop)
 
 CTRL-M30 is the live reference. H1 arms are paused pending further research.
 Do not treat the arms as independent strategies.
@@ -26,7 +28,7 @@ import MetaTrader5 as mt5
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from orb.configs import TRAILING_M30, TRAIL_PEAK_M30, TRAIL_TIGHT_M30, TRAIL_STEP_M30, TRAIL_STEP_BODY_M30, CLOSE_BREAKOUT_M30
+from orb.configs import TRAILING_M30, TRAIL_PEAK_M30, TRAIL_TIGHT_M30, TRAIL_STEP_M30, TRAIL_STEP_BODY_M30, CLOSE_BREAKOUT_M30, CLOSE_BREAKOUT_W2_M30, CLOSE_BREAKOUT_W3_M30
 
 # ---------------------------------------------------------------------------
 # Safety flag — default TRUE, must be explicitly overridden on the command line
@@ -121,22 +123,52 @@ STRATEGIES = {
         "state_file":           "orb_state_bodystep_m30.json",
         "role":                 "EXPERIMENT",
     },
-    # CLOSEBREAK uses a different state machine (process_bar_closebreak):
-    # watches 14:30 bar close for breakout through OR, enters at 15:00 open
-    "CLOSEBREAK-M30": {
-        "timeframe":                TF_MAP["M30"],
-        "session_open_hour":        CLOSE_BREAKOUT_M30["session_open_hour"],
-        "end_of_session_hour":      CLOSE_BREAKOUT_M30["end_of_session_hour"],
-        "breakeven_trigger_r":      CLOSE_BREAKOUT_M30["breakeven_trigger_r"],
-        "trail_peak":               True,
-        "trail_r":                  CLOSE_BREAKOUT_M30["trail_r"],
-        "trail_r_tight":            CLOSE_BREAKOUT_M30["trail_r_tight"],
-        "trail_switch_r":           CLOSE_BREAKOUT_M30["trail_switch_r"],
-        "min_or_body_ratio":        CLOSE_BREAKOUT_M30["min_or_body_ratio"],
+    # CLOSEBREAK arms use process_bar_closebreak — different state machine:
+    # watches 14:30 bar (w=1), 15:00 bar (w=2), or 15:30 bar (w=3) for close through OR
+    "CLOSEBREAK-W1-M30": {
+        "timeframe":                 TF_MAP["M30"],
+        "session_open_hour":         CLOSE_BREAKOUT_M30["session_open_hour"],
+        "end_of_session_hour":       CLOSE_BREAKOUT_M30["end_of_session_hour"],
+        "breakeven_trigger_r":       CLOSE_BREAKOUT_M30["breakeven_trigger_r"],
+        "trail_r":                   CLOSE_BREAKOUT_M30["trail_r"],
+        "trail_r_tight":             CLOSE_BREAKOUT_M30["trail_r_tight"],
+        "trail_switch_r":            CLOSE_BREAKOUT_M30["trail_switch_r"],
+        "min_or_body_ratio":         CLOSE_BREAKOUT_M30["min_or_body_ratio"],
         "close_break_stop_fraction": CLOSE_BREAKOUT_M30["close_break_stop_fraction"],
-        "state_file":               "orb_state_closebreak_m30.json",
-        "role":                     "EXPERIMENT",
-        "close_breakout":           True,
+        "breakout_window":           CLOSE_BREAKOUT_M30["breakout_window"],
+        "state_file":                "orb_state_closebreak_w1_m30.json",
+        "role":                      "EXPERIMENT",
+        "close_breakout":            True,
+    },
+    "CLOSEBREAK-W2-M30": {
+        "timeframe":                 TF_MAP["M30"],
+        "session_open_hour":         CLOSE_BREAKOUT_W2_M30["session_open_hour"],
+        "end_of_session_hour":       CLOSE_BREAKOUT_W2_M30["end_of_session_hour"],
+        "breakeven_trigger_r":       CLOSE_BREAKOUT_W2_M30["breakeven_trigger_r"],
+        "trail_r":                   CLOSE_BREAKOUT_W2_M30["trail_r"],
+        "trail_r_tight":             CLOSE_BREAKOUT_W2_M30["trail_r_tight"],
+        "trail_switch_r":            CLOSE_BREAKOUT_W2_M30["trail_switch_r"],
+        "min_or_body_ratio":         CLOSE_BREAKOUT_W2_M30["min_or_body_ratio"],
+        "close_break_stop_fraction": CLOSE_BREAKOUT_W2_M30["close_break_stop_fraction"],
+        "breakout_window":           CLOSE_BREAKOUT_W2_M30["breakout_window"],
+        "state_file":                "orb_state_closebreak_w2_m30.json",
+        "role":                      "EXPERIMENT",
+        "close_breakout":            True,
+    },
+    "CLOSEBREAK-W3-M30": {
+        "timeframe":                 TF_MAP["M30"],
+        "session_open_hour":         CLOSE_BREAKOUT_W3_M30["session_open_hour"],
+        "end_of_session_hour":       CLOSE_BREAKOUT_W3_M30["end_of_session_hour"],
+        "breakeven_trigger_r":       CLOSE_BREAKOUT_W3_M30["breakeven_trigger_r"],
+        "trail_r":                   CLOSE_BREAKOUT_W3_M30["trail_r"],
+        "trail_r_tight":             CLOSE_BREAKOUT_W3_M30["trail_r_tight"],
+        "trail_switch_r":            CLOSE_BREAKOUT_W3_M30["trail_switch_r"],
+        "min_or_body_ratio":         CLOSE_BREAKOUT_W3_M30["min_or_body_ratio"],
+        "close_break_stop_fraction": CLOSE_BREAKOUT_W3_M30["close_break_stop_fraction"],
+        "breakout_window":           CLOSE_BREAKOUT_W3_M30["breakout_window"],
+        "state_file":                "orb_state_closebreak_w3_m30.json",
+        "role":                      "EXPERIMENT",
+        "close_breakout":            True,
     },
 }
 
@@ -427,6 +459,7 @@ def load_state_closebreak(state_file):
         "or_open": None, "or_close": None, "or_high": None, "or_low": None,
         "or_recorded_date": None,
         "waiting_for_breakout": False,
+        "bars_watched": 0,
         "waiting_for_closebreak_entry": False,
         "closebreak_side": None,
         "virtual_aum": 25000.0,
@@ -435,7 +468,7 @@ def load_state_closebreak(state_file):
 
 def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_hour,
                             breakeven_trigger_r, trail_r, trail_r_tight, trail_switch_r,
-                            min_or_body_ratio, close_break_stop_fraction):
+                            min_or_body_ratio, close_break_stop_fraction, breakout_window=1):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
 
@@ -514,6 +547,7 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
         state["or_low"]                       = float(bar["low"])
         state["or_recorded_date"]             = today_str
         state["waiting_for_breakout"]         = True
+        state["bars_watched"]                 = 0
         state["waiting_for_closebreak_entry"] = False
         state["closebreak_side"]              = None
         log(tag, f"OR recorded {today_str}: O={bar['open']:.2f} H={bar['high']:.2f} "
@@ -527,23 +561,29 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
                 log(tag, f"OR skipped: body ratio {or_body/or_range:.3f} < {min_or_body_ratio} (doji)")
                 state["waiting_for_breakout"] = False
 
-    # --- step 2: watch the breakout bar (14:30 = window=1) ---
+    # --- step 2: watch up to breakout_window bars for a close through OR ---
     elif (state.get("waiting_for_breakout") and
           state["or_recorded_date"] == today_str and
           state["open_position"] is None):
-        state["waiting_for_breakout"] = False  # only one bar to watch
+        state["bars_watched"] = state.get("bars_watched", 0) + 1
         or_high = state["or_high"]
         or_low  = state["or_low"]
+        bar_label = f"{bar_time.strftime('%H:%M')} (bar {state['bars_watched']}/{breakout_window})"
         if bar["close"] > or_high:
+            state["waiting_for_breakout"]         = False
             state["closebreak_side"]              = 1
             state["waiting_for_closebreak_entry"] = True
-            log(tag, f"Breakout LONG: 14:30 bar closed {bar['close']:.2f} > OR high {or_high:.2f}")
+            log(tag, f"Breakout LONG: {bar_label} closed {bar['close']:.2f} > OR high {or_high:.2f}")
         elif bar["close"] < or_low:
+            state["waiting_for_breakout"]         = False
             state["closebreak_side"]              = -1
             state["waiting_for_closebreak_entry"] = True
-            log(tag, f"Breakout SHORT: 14:30 bar closed {bar['close']:.2f} < OR low {or_low:.2f}")
+            log(tag, f"Breakout SHORT: {bar_label} closed {bar['close']:.2f} < OR low {or_low:.2f}")
+        elif state["bars_watched"] >= breakout_window:
+            state["waiting_for_breakout"] = False
+            log(tag, f"No breakout in {breakout_window} bar(s): last close {bar['close']:.2f} inside OR [{or_low:.2f}, {or_high:.2f}]")
         else:
-            log(tag, f"No breakout: 14:30 bar closed {bar['close']:.2f} inside OR [{or_low:.2f}, {or_high:.2f}]")
+            log(tag, f"No breakout yet: {bar_label} close {bar['close']:.2f} inside OR [{or_low:.2f}, {or_high:.2f}]")
 
     # --- step 3: enter at 15:00 open (bar after breakout bar) ---
     elif (state.get("waiting_for_closebreak_entry") and
@@ -622,7 +662,7 @@ def main_loop():
             states[tag] = load_state(cfg["state_file"])
     last_keys = {tag: states[tag].get("last_processed_bar") for tag in STRATEGIES}
 
-    log("SYS", f"=== ORB six-arm monitor starting (M30 only) === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
+    log("SYS", f"=== ORB eight-arm monitor starting (M30 only) === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
     if DRY_RUN:
         log("SYS", "DRY_RUN=True: logging only, no real orders.")
     log("SYS", "Arms: CTRL-M30=breakeven-lock(ref) | TRAILPEAK=trail1R | TIGHTRAIL=0.25R@2R | STEPTRAIL=0.25R@1.5R | BODYSTEP=STEPTRAIL+body>=0.20 | CLOSEBREAK=close-breakout+OR+35%stop. H1 on hold.")
@@ -652,6 +692,7 @@ def main_loop():
                         cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 1.0),
                         cfg.get("min_or_body_ratio"),
                         cfg.get("close_break_stop_fraction"),
+                        cfg.get("breakout_window", 1),
                     )
                 else:
                     states[tag] = process_bar(

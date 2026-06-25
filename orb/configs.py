@@ -109,6 +109,9 @@ CLOSE_BREAKOUT_M30 = dict(
     min_or_body_ratio=0.20,
 )
 
+CLOSE_BREAKOUT_W2_M30 = {**CLOSE_BREAKOUT_M30, 'breakout_window': 2}
+CLOSE_BREAKOUT_W3_M30 = {**CLOSE_BREAKOUT_M30, 'breakout_window': 3}
+
 FRACSTOP_M30 = dict(
     **TRAIL_PEAK_M30,
     stop_fraction=0.45,
@@ -141,6 +144,8 @@ CONFIGS = {
     "trail_step_m30":        TRAIL_STEP_M30,
     "trail_step_body_m30":   TRAIL_STEP_BODY_M30,
     "close_breakout_m30":    CLOSE_BREAKOUT_M30,
+    "close_breakout_w2_m30": CLOSE_BREAKOUT_W2_M30,
+    "close_breakout_w3_m30": CLOSE_BREAKOUT_W3_M30,
     "fracstop_m30":          FRACSTOP_M30,
     "fracstop_h1":           FRACSTOP_H1,
 }
