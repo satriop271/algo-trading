@@ -2,7 +2,15 @@
 
 ## Get started (VPS or new machine)
 
-> Requires Windows with MetaTrader5 installed and logged in.
+### 1. Install prerequisites
+
+| Software | Link | Notes |
+|----------|------|-------|
+| Git | https://git-scm.com/download/win | Default settings |
+| Python 3.11+ | https://www.python.org/downloads/windows/ | Check "Add Python to PATH" during install |
+| MetaTrader 5 | https://www.metatrader5.com/en/download | Must be running and logged in to your broker |
+
+### 2. Clone and install
 
 ```bash
 git clone https://github.com/satriop271/algo-trading.git
@@ -10,11 +18,13 @@ cd algo-trading
 pip install -r requirements.txt
 ```
 
-Then run the backtest to confirm data loads:
+### 3. Confirm setup
 
 ```bash
 python -m orb.run --config trailing_m30
 ```
+
+If that prints backtest results, the setup is complete.
 
 ---
 
