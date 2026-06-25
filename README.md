@@ -6,7 +6,7 @@
 
 ```bash
 git clone https://github.com/satriop271/algo-trading.git
-cd YOUR_REPO_NAME
+cd algo-trading
 pip install -r requirements.txt
 ```
 
