@@ -337,12 +337,29 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                 shares = float(np.floor(min(aum * RISK / stop_dist, MAX_LEV * aum / entry)))
                 if shares <= 0:
                     log(tag, f"Signal skipped: size rounds to 0 (equity=${aum:,.2f} stop_dist={stop_dist:.2f})")
+                elif (side == 1 and bar["low"] <= stop_price) or (side == -1 and bar["high"] >= stop_price):
+                    # stop breached on the entry bar itself — enter and immediately exit at stop
+                    mae_r = (stop_price - entry) / stop_dist if side == 1 else (entry - stop_price) / stop_dist
+                    pnl_per_unit = side * (stop_price - entry)
+                    dollar_pnl   = pnl_per_unit * shares
+                    state["virtual_aum"] += dollar_pnl
+                    log(tag, f"ENTRY+STOP on entry bar: {'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
+                        f"stop={stop_price:.2f} size={shares} — stopped out immediately, pnl={dollar_pnl:.2f}")
+                    pos = {
+                        "side": side, "entry": entry, "current_stop": stop_price,
+                        "initial_stop_dist": stop_dist, "size": shares,
+                        "breakeven_triggered": False, "peak_price": entry,
+                        "mae_r": abs(mae_r), "mfe_r": 0.0,
+                        "entry_bar_time": int(bar["time"]),
+                        "or_open":  state["or_open"],  "or_close": state["or_close"],
+                        "or_high":  state["or_high"],  "or_low":   state["or_low"],
+                    }
+                    log_trade(tag, bar_time, pos, stop_price, "stop hit on entry bar", dollar_pnl, state["virtual_aum"])
                 else:
                     log(tag, f"ENTRY: {'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
                         f"stop={stop_price:.2f} size={shares} equity=${aum:,.2f}")
                     if not DRY_RUN:
                         log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED. Add mt5.order_send() open logic here.")
-                if shares > 0:
                     state["open_position"] = {
                         "side": side, "entry": entry, "current_stop": stop_price,
                         "initial_stop_dist": stop_dist, "size": shares,
