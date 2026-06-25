@@ -200,7 +200,20 @@ def build_setups(df, cfg):
         mae = 0.0  # worst adverse excursion in price units (≤ 0)
         mfe = 0.0  # best favorable excursion in price units (≥ 0)
 
+        # check entry bar: stop can be hit on the same bar we enter
+        stopped_on_entry_bar = False
+        if side == 1 and entry_bar["low"] <= current_stop:
+            exit_price = current_stop
+            mae = min(mae, entry_bar["low"] - entry)
+            stopped_on_entry_bar = True
+        elif side == -1 and entry_bar["high"] >= current_stop:
+            exit_price = current_stop
+            mae = min(mae, entry - entry_bar["high"])
+            stopped_on_entry_bar = True
+
         for _, bar in outcome_bars.iterrows():
+            if stopped_on_entry_bar:
+                break
             if side == 1 and bar["low"] <= current_stop:
                 exit_price = current_stop
                 break
