@@ -1,10 +1,11 @@
 """
-Five-arm ORB live monitor:
+Six-arm ORB live monitor:
   CTRL-M30         — trailing_m30     (breakeven lock, control arm)
   CTRL-H1          — trailing_h1      (breakeven lock, control arm)
   TRAILPEAK-M30    — trail_peak_m30   (1R trailing peak)
   TRAILPEAK-H1     — trail_peak_h1    (1R trailing peak)
   TIGHTRAIL-M30    — trail_tight_m30  (trail_peak + tighten to 0.25R once profit >= 2R)
+  STEPTRAIL-M30    — trail_step_m30   (trail_peak + step: 0.25R at +1.5R profit, 0.1R at +3R profit)
 
 Control arms are the live reference. Do not treat all six as independent strategies.
 
@@ -24,7 +25,7 @@ import MetaTrader5 as mt5
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1, TRAIL_TIGHT_M30
+from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1, TRAIL_TIGHT_M30, TRAIL_STEP_M30
 
 # ---------------------------------------------------------------------------
 # Safety flag — default TRUE, must be explicitly overridden on the command line
@@ -106,8 +107,23 @@ STRATEGIES = {
         "trail_r":              TRAIL_TIGHT_M30["trail_r"],
         "trail_r_tight":        TRAIL_TIGHT_M30["trail_r_tight"],
         "trail_switch_r":       TRAIL_TIGHT_M30["trail_switch_r"],
+        "trail_steps":          None,
         "stop_fraction":        None,
         "state_file":           "orb_state_tightrail_m30.json",
+        "role":                 "EXPERIMENT",
+    },
+    "STEPTRAIL-M30": {
+        "timeframe":            TF_MAP["M30"],
+        "session_open_hour":    TRAIL_STEP_M30["session_open_hour"],
+        "end_of_session_hour":  TRAIL_STEP_M30["end_of_session_hour"],
+        "breakeven_trigger_r":  TRAIL_STEP_M30["breakeven_trigger_r"],
+        "trail_peak":           True,
+        "trail_r":              TRAIL_STEP_M30["trail_r"],
+        "trail_r_tight":        None,
+        "trail_switch_r":       2.0,
+        "trail_steps":          TRAIL_STEP_M30["trail_steps"],
+        "stop_fraction":        None,
+        "state_file":           "orb_state_steptrail_m30.json",
         "role":                 "EXPERIMENT",
     },
 }
@@ -208,7 +224,7 @@ def get_latest_closed_bar(symbol, timeframe):
 
 def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                 breakeven_trigger_r, trail_peak, trail_r, stop_fraction=None,
-                trail_r_tight=None, trail_switch_r=2.0):
+                trail_r_tight=None, trail_switch_r=2.0, trail_steps=None):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
 
@@ -271,9 +287,14 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                         log(tag, f"Breakeven triggered: stop locked at entry ({entry:.2f})")
 
             if pos["breakeven_triggered"] and trail_peak:
-                # trail stop behind running peak — tighten once profit >= trail_switch_r
-                profit_r    = side * (pos["peak_price"] - entry) / initial_stop_dist
-                eff_trail_r = (trail_r_tight if (trail_r_tight is not None and profit_r >= trail_switch_r) else trail_r)
+                profit_r = side * (pos["peak_price"] - entry) / initial_stop_dist
+                if trail_steps:
+                    eff_trail_r = trail_r
+                    for thresh, r in sorted(trail_steps):
+                        if profit_r >= thresh:
+                            eff_trail_r = r
+                else:
+                    eff_trail_r = (trail_r_tight if (trail_r_tight is not None and profit_r >= trail_switch_r) else trail_r)
                 if side == 1:
                     pos["peak_price"]   = max(pos["peak_price"], bar["high"])
                     new_stop            = pos["peak_price"] - eff_trail_r * initial_stop_dist
@@ -381,7 +402,7 @@ def main_loop():
     log("SYS", f"=== ORB six-arm monitor starting === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
     if DRY_RUN:
         log("SYS", "DRY_RUN=True: logging only, no real orders.")
-    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock (control). TRAILPEAK-M30/H1 = trail-peak 1R. TIGHTRAIL-M30 = trail-peak tighten to 0.25R at +2R.")
+    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock. TRAILPEAK-M30/H1 = trail 1R. TIGHTRAIL-M30 = tighten to 0.25R at +2R. STEPTRAIL-M30 = step 0.25R@+1.5R then 0.1R@+3R.")
     log("SYS", "Purpose: confirm whether trail-peak and fracstop advantages hold live. Not six independent strategies.")
     for tag, cfg in STRATEGIES.items():
         frac_str = f" stop_frac={cfg['stop_fraction']}" if cfg.get("stop_fraction") else ""
@@ -408,6 +429,7 @@ def main_loop():
                     cfg["breakeven_trigger_r"], cfg["trail_peak"], cfg["trail_r"],
                     cfg.get("stop_fraction"),
                     cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 2.0),
+                    cfg.get("trail_steps"),
                 )
                 if states[tag]["last_processed_bar"] != last_keys[tag]:
                     save_state(cfg["state_file"], states[tag])

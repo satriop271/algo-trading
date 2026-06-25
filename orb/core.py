@@ -99,6 +99,10 @@ def build_setups(df, cfg):
     trail_r_tight     = cfg.get("trail_r_tight", None)        # tighter trail R once profit >= trail_switch_r
     trail_switch_r    = cfg.get("trail_switch_r", 3.0)        # R level at which trail tightens
     min_trail_gap     = cfg.get("min_trail_gap", 0.0)         # min price gap for tight trail; fallback to trail_r if gap too small
+    # option 4: step trail — list of (profit_r_threshold, trail_r) sorted ascending
+    trail_steps       = cfg.get("trail_steps", None)          # e.g. [(2.0, 0.5), (4.0, 0.25)]
+    # option 5: time-based exit — exit if no new peak for N bars after trail triggered
+    no_peak_exit_bars = cfg.get("no_peak_exit_bars", None)    # int: bars without new peak before exit
 
     df = df.copy()
     df["_hour"] = df.index.hour
@@ -199,6 +203,7 @@ def build_setups(df, cfg):
         current_stop        = initial_stop
         breakeven_triggered = False
         peak_price          = entry   # tracks best price seen after trigger fires
+        bars_since_peak     = 0       # for no_peak_exit_bars (option 5)
         exit_price = outcome_bars.iloc[-1]["close"] if len(outcome_bars) > 0 else entry_bar["close"]
         mae = 0.0  # worst adverse excursion in price units (≤ 0)
         mfe = 0.0  # best favorable excursion in price units (≥ 0)
@@ -238,17 +243,35 @@ def build_setups(df, cfg):
 
                 if breakeven_triggered:
                     if trail_peak:
-                        # trail stop at N*R behind peak — tighten once profit >= trail_switch_r
-                        profit_r = side * (peak_price - entry) / stop_dist
-                        use_tight = (trail_r_tight is not None and profit_r >= trail_switch_r
-                                     and trail_r_tight * stop_dist >= min_trail_gap)
-                        eff_trail_r = trail_r_tight if use_tight else trail_r
+                        profit_r    = side * (peak_price - entry) / stop_dist
+                        # option 4: step trail — pick trail_r from steps table
+                        if trail_steps:
+                            eff_trail_r = trail_r
+                            for thresh, r in sorted(trail_steps):
+                                if profit_r >= thresh:
+                                    eff_trail_r = r
+                        else:
+                            use_tight   = (trail_r_tight is not None and profit_r >= trail_switch_r
+                                           and trail_r_tight * stop_dist >= min_trail_gap)
+                            eff_trail_r = trail_r_tight if use_tight else trail_r
+
+                        prev_peak = peak_price
                         if side == 1:
                             peak_price   = max(peak_price, bar["high"])
                             current_stop = max(current_stop, peak_price - eff_trail_r * stop_dist)
                         else:
                             peak_price   = min(peak_price, bar["low"])
                             current_stop = min(current_stop, peak_price + eff_trail_r * stop_dist)
+
+                        # option 5: time-based exit — exit if no new peak for N bars
+                        if no_peak_exit_bars is not None:
+                            if peak_price == prev_peak:
+                                bars_since_peak += 1
+                            else:
+                                bars_since_peak = 0
+                            if bars_since_peak >= no_peak_exit_bars:
+                                exit_price = bar["close"]
+                                break
                     else:
                         # original behaviour: lock at breakeven
                         current_stop = entry
