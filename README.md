@@ -1,5 +1,23 @@
 # Trading
 
+## Get started (VPS or new machine)
+
+> Requires Windows with MetaTrader5 installed and logged in.
+
+```bash
+git clone https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git
+cd YOUR_REPO_NAME
+pip install -r requirements.txt
+```
+
+Then run the backtest to confirm data loads:
+
+```bash
+python -m orb.run --config trailing_m30
+```
+
+---
+
 ## Live / paper monitor (dual M30 + H1)
 
 ```
