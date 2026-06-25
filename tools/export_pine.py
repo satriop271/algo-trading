@@ -79,9 +79,9 @@ for i, t in enumerate(trades):
     lbl_style = f'label.style_label_{"up" if side=="LONG" else "down"}'
     lines.append(f'// Trade {i+1}: {date} {arm} {side} {r:+.2f}R')
     lines.append(f'if bar_date == "{date}"')
-    lines.append(f'    label.new(bar.index, {entry:.2f}, "{label_text}", style={lbl_style}, color={arrow_color}, textcolor=color.white, size=size.small)')
-    lines.append(f'    line.new(bar.index, {entry:.2f}, bar.index + 20, {entry:.2f}, color=color.gray, style=line.style_dashed, width=1)')
-    lines.append(f'    line.new(bar.index, {exit_p:.2f}, bar.index + 20, {exit_p:.2f}, color={exit_color}, style=line.style_solid, width=1)')
+    lines.append(f'    label.new(bar_index, {entry:.2f}, "{label_text}", style={lbl_style}, color={arrow_color}, textcolor=color.white, size=size.small)')
+    lines.append(f'    line.new(bar_index, {entry:.2f}, bar_index + 20, {entry:.2f}, color=color.gray, style=line.style_dashed, width=1)')
+    lines.append(f'    line.new(bar_index, {exit_p:.2f}, bar_index + 20, {exit_p:.2f}, color={exit_color}, style=line.style_solid, width=1)')
     lines.append('')
 
 out_path = "pine_trades.pine"
