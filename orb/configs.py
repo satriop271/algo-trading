@@ -81,6 +81,12 @@ WICK_REVERSE_M30 = dict(
     wick_reverse=True,
 )
 
+TRAIL_TIGHT_M30 = dict(
+    **TRAIL_PEAK_M30,
+    trail_r_tight=0.25,
+    trail_switch_r=2.0,
+)
+
 FRACSTOP_M30 = dict(
     **TRAIL_PEAK_M30,
     stop_fraction=0.45,
@@ -109,6 +115,7 @@ CONFIGS = {
     "wick_trail_peak_m30":   WICK_TRAIL_PEAK_M30,
     "wick_reverse_m30":      WICK_REVERSE_M30,
     "wick_reverse_h1":       dict(**TRAIL_PEAK_H1, wick_filter_threshold=0.40, wick_reverse=True),
+    "trail_tight_m30":       TRAIL_TIGHT_M30,
     "fracstop_m30":          FRACSTOP_M30,
     "fracstop_h1":           FRACSTOP_H1,
 }

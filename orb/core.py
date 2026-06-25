@@ -96,6 +96,9 @@ def build_setups(df, cfg):
     entry_at_or_close = cfg.get("entry_at_or_close", False)   # enter at OR bar close vs next bar open
     stop_at_or_mid    = cfg.get("stop_at_or_mid", False)      # stop at OR midpoint instead of OR low/high
     stop_fraction     = cfg.get("stop_fraction", None)        # stop at or_low + frac*or_range (0=low, 0.5=mid, 1=high)
+    trail_r_tight     = cfg.get("trail_r_tight", None)        # tighter trail R once profit >= trail_switch_r
+    trail_switch_r    = cfg.get("trail_switch_r", 3.0)        # R level at which trail tightens
+    min_trail_gap     = cfg.get("min_trail_gap", 0.0)         # min price gap for tight trail; fallback to trail_r if gap too small
 
     df = df.copy()
     df["_hour"] = df.index.hour
@@ -235,13 +238,17 @@ def build_setups(df, cfg):
 
                 if breakeven_triggered:
                     if trail_peak:
-                        # trail stop at N*R behind the running peak
+                        # trail stop at N*R behind peak — tighten once profit >= trail_switch_r
+                        profit_r = side * (peak_price - entry) / stop_dist
+                        use_tight = (trail_r_tight is not None and profit_r >= trail_switch_r
+                                     and trail_r_tight * stop_dist >= min_trail_gap)
+                        eff_trail_r = trail_r_tight if use_tight else trail_r
                         if side == 1:
                             peak_price   = max(peak_price, bar["high"])
-                            current_stop = max(current_stop, peak_price - trail_r * stop_dist)
+                            current_stop = max(current_stop, peak_price - eff_trail_r * stop_dist)
                         else:
                             peak_price   = min(peak_price, bar["low"])
-                            current_stop = min(current_stop, peak_price + trail_r * stop_dist)
+                            current_stop = min(current_stop, peak_price + eff_trail_r * stop_dist)
                     else:
                         # original behaviour: lock at breakeven
                         current_stop = entry
