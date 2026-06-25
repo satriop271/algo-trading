@@ -91,6 +91,8 @@ def build_setups(df, cfg):
     atr_series    = cfg.get("atr_series", None)
     atr_buf_mult  = cfg.get("atr_buffer_mult", 0.0)
     trend_series  = cfg.get("trend_series", None)
+    wick_thresh   = cfg.get("wick_filter_threshold", None)  # skip if adverse wick / range > thresh
+    wick_reverse  = cfg.get("wick_reverse", False)          # flip side instead of skipping
 
     df = df.copy()
     df["_hour"] = df.index.hour
@@ -100,6 +102,7 @@ def build_setups(df, cfg):
 
     records = []
     rejected = 0
+    wick_reversed = 0
 
     for day, day_df in df.groupby("_date"):
         day_df = day_df.sort_index()
@@ -129,6 +132,19 @@ def build_setups(df, cfg):
             side, initial_stop = -1, or_high + buffer
         else:
             continue
+
+        if wick_thresh is not None and or_range > 0:
+            # adverse wick: upper wick for longs, lower wick for shorts
+            adverse_wick = (or_high - or_close) if side == 1 else (or_close - or_low)
+            if adverse_wick / or_range > wick_thresh:
+                if wick_reverse:
+                    side = -side
+                    # stop is now on the opposite side — flip it too
+                    initial_stop = or_low - buffer if side == 1 else or_high + buffer
+                    wick_reversed += 1
+                else:
+                    rejected += 1
+                    continue
 
         rest = session.iloc[or_bars_n:]
         if len(rest) < min_rod + (1 if req_confirm else 0):
@@ -207,6 +223,8 @@ def build_setups(df, cfg):
 
     if req_confirm:
         print(f"Rejected {rejected} days where entry bar contradicted OR direction")
+    if wick_thresh is not None:
+        print(f"Wick filter (thresh={wick_thresh}): {wick_reversed} reversed, {rejected} skipped, {len(records)} taken")
 
     return pd.DataFrame(records)
 

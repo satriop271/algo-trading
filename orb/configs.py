@@ -55,6 +55,27 @@ XAUUSD_M30 = dict(
     use_trailing_stop=True, breakeven_trigger_r=1.0,
 )
 
+WICK_FILTER_M30 = dict(
+    **TRAILING_M30,
+    wick_filter_threshold=0.40,
+)
+
+WICK_FILTER_H1 = dict(
+    **TRAILING_H1,
+    wick_filter_threshold=0.40,
+)
+
+WICK_TRAIL_PEAK_M30 = dict(
+    **TRAIL_PEAK_M30,
+    wick_filter_threshold=0.40,
+)
+
+WICK_REVERSE_M30 = dict(
+    **TRAIL_PEAK_M30,
+    wick_filter_threshold=0.40,
+    wick_reverse=True,
+)
+
 CONFIGS = {
     "trailing_m30":      TRAILING_M30,
     "trail_peak_m30":    TRAIL_PEAK_M30,
@@ -65,4 +86,9 @@ CONFIGS = {
     "partial_m30":       PARTIAL_M30,
     "atr_buffer_m30":    ATR_BUFFER_M30,
     "xauusd_m30":        XAUUSD_M30,
+    "wick_filter_m30":       WICK_FILTER_M30,
+    "wick_filter_h1":        WICK_FILTER_H1,
+    "wick_trail_peak_m30":   WICK_TRAIL_PEAK_M30,
+    "wick_reverse_m30":      WICK_REVERSE_M30,
+    "wick_reverse_h1":       dict(**TRAIL_PEAK_H1, wick_filter_threshold=0.40, wick_reverse=True),
 }
