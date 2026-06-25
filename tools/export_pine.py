@@ -22,7 +22,11 @@ import sys
 parser = argparse.ArgumentParser()
 parser.add_argument("--file", default="trade_log.csv")
 parser.add_argument("--arm", default=None, help="Filter to one arm")
+parser.add_argument("--utc-offset", type=int, default=7,
+                    help="Your TradingView timezone offset from UTC (default 7 for UTC+7)")
 args = parser.parse_args()
+
+UTC_OFFSET_SECONDS = args.utc_offset * 3600
 
 if not os.path.exists(args.file):
     print(f"No trade log found at {args.file}. Run the monitor or replay first.")
@@ -63,8 +67,9 @@ for i, t in enumerate(trades):
     arm       = t["arm"]
     be        = t["breakeven_triggered"] == "True"
     win       = r >= 0
-    # entry_bar_time is Unix seconds; Pine time is Unix milliseconds
-    bar_ts_ms = int(t["entry_bar_time"]) * 1000
+    # entry_bar_time is UTC Unix seconds; Pine time is local-timezone ms
+    # subtract UTC offset so the timestamp matches TradingView's local time
+    bar_ts_ms = (int(t["entry_bar_time"]) - UTC_OFFSET_SECONDS) * 1000
 
     entry_color = "color.teal"   if side == "LONG" else "color.orange"
     exit_color  = "#00e676"      if win            else "#ff1744"
