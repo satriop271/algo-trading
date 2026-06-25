@@ -55,8 +55,8 @@ lines.append('')
 # Pine doesn't support dynamic arrays of strings well, so we hardcode each trade
 # as a conditional block keyed by timestamp string on the bar.
 
-lines.append('// Helper: match bar by date string (YYYY-MM-DD)')
 lines.append('bar_date = str.format("{0,date,yyyy-MM-dd}", time)')
+lines.append('prev_date = str.format("{0,date,yyyy-MM-dd}", time[1])')
 lines.append('')
 
 for i, t in enumerate(trades):
@@ -64,24 +64,23 @@ for i, t in enumerate(trades):
     side      = t["side"]
     entry     = float(t["entry"])
     exit_p    = float(t["exit"])
-    stop      = float(t["stop_dist"])
     r         = float(t["r_multiple"])
     arm       = t["arm"]
-    reason    = t["reason"]
     be        = t["breakeven_triggered"] == "True"
     win       = r >= 0
 
-    arrow_color = "color.green" if side == "LONG" else "color.red"
-    exit_color  = "color.lime"  if win else "color.red"
-    arrow_dir   = "shape.arrowup" if side == "LONG" else "shape.arrowdown"
-    label_text  = f"{arm} {'+' if r>=0 else ''}{r:.2f}R {'BE' if be else ''}"
+    entry_color = "color.teal"   if side == "LONG" else "color.orange"
+    exit_color  = "#00e676"      if win            else "#ff1744"
+    lbl_style   = f'label.style_label_{"up" if side == "LONG" else "down"}'
+    be_tag      = " BE" if be else ""
+    label_text  = f"{arm}  {'+' if r>=0 else ''}{r:.2f}R{be_tag}"
 
-    lbl_style = f'label.style_label_{"up" if side=="LONG" else "down"}'
+    # fire only on the first bar of the trade date
     lines.append(f'// Trade {i+1}: {date} {arm} {side} {r:+.2f}R')
-    lines.append(f'if bar_date == "{date}"')
-    lines.append(f'    label.new(bar_index, {entry:.2f}, "{label_text}", style={lbl_style}, color={arrow_color}, textcolor=color.white, size=size.small)')
-    lines.append(f'    line.new(bar_index, {entry:.2f}, bar_index + 20, {entry:.2f}, color=color.gray, style=line.style_dashed, width=1)')
-    lines.append(f'    line.new(bar_index, {exit_p:.2f}, bar_index + 20, {exit_p:.2f}, color={exit_color}, style=line.style_solid, width=1)')
+    lines.append(f'if bar_date == "{date}" and prev_date != "{date}"')
+    lines.append(f'    label.new(bar_index, {entry:.2f}, "{label_text}", style={lbl_style}, color={entry_color}, textcolor=color.white, size=size.small, tooltip="entry {entry:.2f}  exit {exit_p:.2f}  stop_dist {t["stop_dist"]}")')
+    lines.append(f'    line.new(bar_index, {entry:.2f}, bar_index + 8, {entry:.2f}, color={entry_color}, style=line.style_dotted, width=2)')
+    lines.append(f'    line.new(bar_index, {exit_p:.2f}, bar_index + 8, {exit_p:.2f}, color=color.new({exit_color}, 0), style=line.style_solid, width=2)')
     lines.append('')
 
 out_path = "pine_trades.pine"
