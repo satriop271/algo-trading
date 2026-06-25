@@ -14,6 +14,7 @@ Usage:
     python -m orb.live_monitor --dry-run false  # real orders — only when ready
 """
 import argparse
+import csv
 import json
 import os
 import sys
@@ -99,12 +100,47 @@ STRATEGIES = {
 # Logging
 # ---------------------------------------------------------------------------
 
+TRADE_LOG = "trade_log.csv"
+_TRADE_LOG_HEADER = [
+    "timestamp", "arm", "date", "side", "entry", "exit", "stop",
+    "size", "stop_dist", "pnl_per_unit", "r_multiple",
+    "dollar_pnl", "virtual_aum", "breakeven_triggered", "reason",
+]
+
 def log(tag, msg):
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{timestamp}] [{tag}] {msg}"
     print(line)
     with open(LOG_FILE, "a") as f:
         f.write(line + "\n")
+
+
+def log_trade(tag, bar_time, pos, exit_price, reason, dollar_pnl, virtual_aum):
+    write_header = not os.path.exists(TRADE_LOG)
+    pnl_per_unit = pos["side"] * (exit_price - pos["entry"])
+    r_multiple   = pnl_per_unit / pos["initial_stop_dist"] if pos["initial_stop_dist"] else 0
+    row = {
+        "timestamp":           datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
+        "arm":                 tag,
+        "date":                bar_time.date().isoformat(),
+        "side":                "LONG" if pos["side"] == 1 else "SHORT",
+        "entry":               round(pos["entry"], 2),
+        "exit":                round(exit_price, 2),
+        "stop":                round(pos["current_stop"], 2),
+        "size":                pos["size"],
+        "stop_dist":           round(pos["initial_stop_dist"], 2),
+        "pnl_per_unit":        round(pnl_per_unit, 2),
+        "r_multiple":          round(r_multiple, 3),
+        "dollar_pnl":          round(dollar_pnl, 2),
+        "virtual_aum":         round(virtual_aum, 2),
+        "breakeven_triggered": pos["breakeven_triggered"],
+        "reason":              reason,
+    }
+    with open(TRADE_LOG, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=_TRADE_LOG_HEADER)
+        if write_header:
+            w.writeheader()
+        w.writerow(row)
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +212,7 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                 f"exit={exit_price:.2f} reason={reason} pnl_per_unit={pnl_per_unit:.2f} "
                 f"size={pos['size']} breakeven_was_triggered={pos['breakeven_triggered']} "
                 f"virtual_aum now ${state['virtual_aum']:,.2f}")
+            log_trade(tag, bar_time, pos, exit_price, reason, dollar_pnl, state["virtual_aum"])
             if not DRY_RUN:
                 log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED. Add mt5.order_send() close logic here.")
             state["open_position"] = None

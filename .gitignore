@@ -4,8 +4,9 @@ orb_state_*.json
 # Logs
 orb_quad_live_log.txt
 
-# Journal (local only — don't share real trade history)
+# Local data — don't share real trade history
 journal.csv
+trade_log.csv
 
 # Claude Code local settings
 .claude/
