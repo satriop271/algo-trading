@@ -55,12 +55,7 @@ lines.append('')
 # Pine doesn't support dynamic arrays of strings well, so we hardcode each trade
 # as a conditional block keyed by timestamp string on the bar.
 
-lines.append('bar_date = str.format("{0,date,yyyy-MM-dd}", time)')
-lines.append('prev_date = str.format("{0,date,yyyy-MM-dd}", time[1])')
-lines.append('')
-
 for i, t in enumerate(trades):
-    date      = t["date"]
     side      = t["side"]
     entry     = float(t["entry"])
     exit_p    = float(t["exit"])
@@ -68,6 +63,8 @@ for i, t in enumerate(trades):
     arm       = t["arm"]
     be        = t["breakeven_triggered"] == "True"
     win       = r >= 0
+    # entry_bar_time is Unix seconds; Pine time is Unix milliseconds
+    bar_ts_ms = int(t["entry_bar_time"]) * 1000
 
     entry_color = "color.teal"   if side == "LONG" else "color.orange"
     exit_color  = "#00e676"      if win            else "#ff1744"
@@ -75,9 +72,8 @@ for i, t in enumerate(trades):
     be_tag      = " BE" if be else ""
     label_text  = f"{arm}  {'+' if r>=0 else ''}{r:.2f}R{be_tag}"
 
-    # fire only on the first bar of the trade date
-    lines.append(f'// Trade {i+1}: {date} {arm} {side} {r:+.2f}R')
-    lines.append(f'if bar_date == "{date}" and prev_date != "{date}"')
+    lines.append(f'// Trade {i+1}: {t["date"]} {arm} {side} {r:+.2f}R')
+    lines.append(f'if time == {bar_ts_ms}')
     lines.append(f'    label.new(bar_index, {entry:.2f}, "{label_text}", style={lbl_style}, color={entry_color}, textcolor=color.white, size=size.small, tooltip="entry {entry:.2f}  exit {exit_p:.2f}  stop_dist {t["stop_dist"]}")')
     lines.append(f'    line.new(bar_index, {entry:.2f}, bar_index + 8, {entry:.2f}, color={entry_color}, style=line.style_dotted, width=2)')
     lines.append(f'    line.new(bar_index, {exit_p:.2f}, bar_index + 8, {exit_p:.2f}, color=color.new({exit_color}, 0), style=line.style_solid, width=2)')

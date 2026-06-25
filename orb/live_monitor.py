@@ -106,6 +106,7 @@ _TRADE_LOG_HEADER = [
     "size", "stop_dist", "pnl_per_unit", "r_multiple",
     "dollar_pnl", "virtual_aum", "breakeven_triggered", "reason",
     "mae_r", "mfe_r",
+    "entry_bar_time",
     "or_open", "or_close", "or_high", "or_low", "or_range",
 ]
 
@@ -140,6 +141,7 @@ def log_trade(tag, bar_time, pos, exit_price, reason, dollar_pnl, virtual_aum):
         "reason":              reason,
         "mae_r":               round(pos["mae_r"], 3),
         "mfe_r":               round(pos["mfe_r"], 3),
+        "entry_bar_time":      pos["entry_bar_time"],
         "or_open":             pos["or_open"],
         "or_close":            pos["or_close"],
         "or_high":             pos["or_high"],
@@ -308,6 +310,7 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                         "initial_stop_dist": stop_dist, "size": shares,
                         "breakeven_triggered": False, "peak_price": entry,
                         "mae_r": 0.0, "mfe_r": 0.0,
+                        "entry_bar_time": int(bar["time"]),
                         "or_open":  state["or_open"],  "or_close": state["or_close"],
                         "or_high":  state["or_high"],  "or_low":   state["or_low"],
                     }
