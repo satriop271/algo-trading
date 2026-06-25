@@ -5,7 +5,7 @@
 > Requires Windows with MetaTrader5 installed and logged in.
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git
+git clone https://github.com/satriop271/algo-trading.git
 cd YOUR_REPO_NAME
 pip install -r requirements.txt
 ```
