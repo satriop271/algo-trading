@@ -105,6 +105,8 @@ _TRADE_LOG_HEADER = [
     "timestamp", "arm", "date", "side", "entry", "exit", "stop",
     "size", "stop_dist", "pnl_per_unit", "r_multiple",
     "dollar_pnl", "virtual_aum", "breakeven_triggered", "reason",
+    "mae_r", "mfe_r",
+    "or_open", "or_close", "or_high", "or_low", "or_range",
 ]
 
 def log(tag, msg):
@@ -117,8 +119,9 @@ def log(tag, msg):
 
 def log_trade(tag, bar_time, pos, exit_price, reason, dollar_pnl, virtual_aum):
     write_header = not os.path.exists(TRADE_LOG)
+    sd           = pos["initial_stop_dist"]
     pnl_per_unit = pos["side"] * (exit_price - pos["entry"])
-    r_multiple   = pnl_per_unit / pos["initial_stop_dist"] if pos["initial_stop_dist"] else 0
+    r_multiple   = pnl_per_unit / sd if sd else 0
     row = {
         "timestamp":           datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
         "arm":                 tag,
@@ -128,13 +131,20 @@ def log_trade(tag, bar_time, pos, exit_price, reason, dollar_pnl, virtual_aum):
         "exit":                round(exit_price, 2),
         "stop":                round(pos["current_stop"], 2),
         "size":                pos["size"],
-        "stop_dist":           round(pos["initial_stop_dist"], 2),
+        "stop_dist":           round(sd, 2),
         "pnl_per_unit":        round(pnl_per_unit, 2),
         "r_multiple":          round(r_multiple, 3),
         "dollar_pnl":          round(dollar_pnl, 2),
         "virtual_aum":         round(virtual_aum, 2),
         "breakeven_triggered": pos["breakeven_triggered"],
         "reason":              reason,
+        "mae_r":               round(pos["mae_r"], 3),
+        "mfe_r":               round(pos["mfe_r"], 3),
+        "or_open":             pos["or_open"],
+        "or_close":            pos["or_close"],
+        "or_high":             pos["or_high"],
+        "or_low":              pos["or_low"],
+        "or_range":            round(pos["or_high"] - pos["or_low"], 2),
     }
     with open(TRADE_LOG, "a", newline="") as f:
         w = csv.DictWriter(f, fieldnames=_TRADE_LOG_HEADER)
@@ -197,6 +207,16 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
         current_stop      = pos["current_stop"]
         initial_stop_dist = pos["initial_stop_dist"]
         entry             = pos["entry"]
+
+        # update MAE/MFE in R before exit check
+        if side == 1:
+            adverse   = (entry - bar["low"])  / initial_stop_dist
+            favorable = (bar["high"] - entry) / initial_stop_dist
+        else:
+            adverse   = (bar["high"] - entry) / initial_stop_dist
+            favorable = (entry - bar["low"])  / initial_stop_dist
+        pos["mae_r"] = max(pos["mae_r"], adverse)
+        pos["mfe_r"] = max(pos["mfe_r"], favorable)
 
         hit_stop       = (side == 1 and bar["low"] <= current_stop) or \
                          (side == -1 and bar["high"] >= current_stop)
@@ -287,6 +307,9 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                         "side": side, "entry": entry, "current_stop": stop_price,
                         "initial_stop_dist": stop_dist, "size": shares,
                         "breakeven_triggered": False, "peak_price": entry,
+                        "mae_r": 0.0, "mfe_r": 0.0,
+                        "or_open":  state["or_open"],  "or_close": state["or_close"],
+                        "or_high":  state["or_high"],  "or_low":   state["or_low"],
                     }
             else:
                 log(tag, f"Signal skipped: stop_dist {stop_dist:.2f} below floor ({entry * MIN_STOP_PCT:.2f})")
