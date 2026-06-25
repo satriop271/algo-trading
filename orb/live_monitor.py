@@ -1,13 +1,13 @@
 """
-Four-arm ORB live monitor:
-  CTRL-M30   — trailing_m30    (breakeven lock, control arm)
-  CTRL-H1    — trailing_h1     (breakeven lock, control arm)
-  EXP-M30    — trail_peak_m30  (1R trailing peak, experiment arm)
-  EXP-H1     — trail_peak_h1   (1R trailing peak, experiment arm)
+Six-arm ORB live monitor:
+  CTRL-M30         — trailing_m30    (breakeven lock, control arm)
+  CTRL-H1          — trailing_h1     (breakeven lock, control arm)
+  TRAILPEAK-M30    — trail_peak_m30  (1R trailing peak, experiment arm)
+  TRAILPEAK-H1     — trail_peak_h1   (1R trailing peak, experiment arm)
+  FRACSTOP-M30     — fracstop_m30    (trail_peak + stop at OR_low + 0.45×OR_range)
+  FRACSTOP-H1      — fracstop_h1     (trail_peak + stop at OR_high - 0.45×OR_range)
 
-All four run simultaneously in DRY_RUN by default. The control arms are the
-live reference — they confirm whether the trail-peak backtested advantage holds
-going forward. Do not treat the four arms as four independent strategies.
+Control arms are the live reference. Do not treat all six as independent strategies.
 
 Usage:
     python -m orb.live_monitor                  # DRY_RUN=True (default, safe)
@@ -25,7 +25,7 @@ import MetaTrader5 as mt5
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1
+from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1, FRACSTOP_M30, FRACSTOP_H1
 
 # ---------------------------------------------------------------------------
 # Safety flag — default TRUE, must be explicitly overridden on the command line
@@ -61,6 +61,7 @@ STRATEGIES = {
         "breakeven_trigger_r":  TRAILING_M30["breakeven_trigger_r"],
         "trail_peak":           False,
         "trail_r":              1.0,
+        "stop_fraction":        None,
         "state_file":           "orb_state_ctrl_m30.json",
         "role":                 "CONTROL",
     },
@@ -71,27 +72,52 @@ STRATEGIES = {
         "breakeven_trigger_r":  TRAILING_H1["breakeven_trigger_r"],
         "trail_peak":           False,
         "trail_r":              1.0,
+        "stop_fraction":        None,
         "state_file":           "orb_state_ctrl_h1.json",
         "role":                 "CONTROL",
     },
-    "EXP-M30": {
+    "TRAILPEAK-M30": {
         "timeframe":            TF_MAP["M30"],
         "session_open_hour":    TRAIL_PEAK_M30["session_open_hour"],
         "end_of_session_hour":  TRAIL_PEAK_M30["end_of_session_hour"],
         "breakeven_trigger_r":  TRAIL_PEAK_M30["breakeven_trigger_r"],
         "trail_peak":           True,
         "trail_r":              TRAIL_PEAK_M30["trail_r"],
-        "state_file":           "orb_state_exp_m30.json",
+        "stop_fraction":        None,
+        "state_file":           "orb_state_trailpeak_m30.json",
         "role":                 "EXPERIMENT",
     },
-    "EXP-H1": {
+    "TRAILPEAK-H1": {
         "timeframe":            TF_MAP["H1"],
         "session_open_hour":    TRAIL_PEAK_H1["session_open_hour"],
         "end_of_session_hour":  TRAIL_PEAK_H1["end_of_session_hour"],
         "breakeven_trigger_r":  TRAIL_PEAK_H1["breakeven_trigger_r"],
         "trail_peak":           True,
         "trail_r":              TRAIL_PEAK_H1["trail_r"],
-        "state_file":           "orb_state_exp_h1.json",
+        "stop_fraction":        None,
+        "state_file":           "orb_state_trailpeak_h1.json",
+        "role":                 "EXPERIMENT",
+    },
+    "FRACSTOP-M30": {
+        "timeframe":            TF_MAP["M30"],
+        "session_open_hour":    FRACSTOP_M30["session_open_hour"],
+        "end_of_session_hour":  FRACSTOP_M30["end_of_session_hour"],
+        "breakeven_trigger_r":  FRACSTOP_M30["breakeven_trigger_r"],
+        "trail_peak":           True,
+        "trail_r":              FRACSTOP_M30["trail_r"],
+        "stop_fraction":        FRACSTOP_M30["stop_fraction"],
+        "state_file":           "orb_state_fracstop_m30.json",
+        "role":                 "EXPERIMENT",
+    },
+    "FRACSTOP-H1": {
+        "timeframe":            TF_MAP["H1"],
+        "session_open_hour":    FRACSTOP_H1["session_open_hour"],
+        "end_of_session_hour":  FRACSTOP_H1["end_of_session_hour"],
+        "breakeven_trigger_r":  FRACSTOP_H1["breakeven_trigger_r"],
+        "trail_peak":           True,
+        "trail_r":              FRACSTOP_H1["trail_r"],
+        "stop_fraction":        FRACSTOP_H1["stop_fraction"],
+        "state_file":           "orb_state_fracstop_h1.json",
         "role":                 "EXPERIMENT",
     },
 }
@@ -191,7 +217,7 @@ def get_latest_closed_bar(symbol, timeframe):
 # ---------------------------------------------------------------------------
 
 def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
-                breakeven_trigger_r, trail_peak, trail_r):
+                breakeven_trigger_r, trail_peak, trail_r, stop_fraction=None):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
 
@@ -286,13 +312,25 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
         or_high, or_low   = state["or_high"], state["or_low"]
 
         side = None
+        or_range = or_high - or_low
         if or_close > or_open:
-            side, stop_price = 1, or_low
+            side = 1
+            stop_price = (or_low + stop_fraction * or_range) if stop_fraction is not None else or_low
         elif or_close < or_open:
-            side, stop_price = -1, or_high
+            side = -1
+            stop_price = (or_high - stop_fraction * or_range) if stop_fraction is not None else or_high
 
         if side is not None:
             entry     = float(bar["open"])
+            # guard: frac stop must remain on the losing side of entry
+            if side == 1 and stop_price >= entry:
+                log(tag, f"Signal skipped: frac stop {stop_price:.2f} >= entry {entry:.2f}")
+                side = None
+            elif side == -1 and stop_price <= entry:
+                log(tag, f"Signal skipped: frac stop {stop_price:.2f} <= entry {entry:.2f}")
+                side = None
+
+        if side is not None:
             stop_dist = abs(entry - stop_price)
             if stop_dist >= entry * MIN_STOP_PCT:
                 aum    = state["virtual_aum"]
@@ -330,14 +368,15 @@ def main_loop():
     states    = {tag: load_state(cfg["state_file"]) for tag, cfg in STRATEGIES.items()}
     last_keys = {tag: states[tag].get("last_processed_bar") for tag in STRATEGIES}
 
-    log("SYS", f"=== ORB quad monitor starting === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
+    log("SYS", f"=== ORB six-arm monitor starting === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
     if DRY_RUN:
         log("SYS", "DRY_RUN=True: logging only, no real orders.")
-    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock (control). EXP-M30/H1 = trail-peak (experiment).")
-    log("SYS", "Purpose: confirm whether trail-peak backtested advantage holds live. Not four independent strategies.")
+    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock (control). TRAILPEAK-M30/H1 = trail-peak. FRACSTOP-M30/H1 = trail-peak + frac=0.45 stop.")
+    log("SYS", "Purpose: confirm whether trail-peak and fracstop advantages hold live. Not six independent strategies.")
     for tag, cfg in STRATEGIES.items():
+        frac_str = f" stop_frac={cfg['stop_fraction']}" if cfg.get("stop_fraction") else ""
         log("SYS", f"  [{cfg['role']:10s}] {tag}: tf={cfg['timeframe']} "
-            f"session={cfg['session_open_hour']}:00 trail_peak={cfg['trail_peak']}")
+            f"session={cfg['session_open_hour']}:00 trail_peak={cfg['trail_peak']}{frac_str}")
 
     while True:
         if not mt5.initialize():
@@ -357,6 +396,7 @@ def main_loop():
                     tag, bar, states[tag],
                     cfg["session_open_hour"], cfg["end_of_session_hour"],
                     cfg["breakeven_trigger_r"], cfg["trail_peak"], cfg["trail_r"],
+                    cfg.get("stop_fraction"),
                 )
                 if states[tag]["last_processed_bar"] != last_keys[tag]:
                     save_state(cfg["state_file"], states[tag])

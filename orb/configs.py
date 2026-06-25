@@ -65,6 +65,11 @@ WICK_FILTER_H1 = dict(
     wick_filter_threshold=0.40,
 )
 
+PARTIAL_TRAIL_PEAK_M30 = dict(
+    **TRAIL_PEAK_M30,
+    partial_fraction=0.5,
+)
+
 WICK_TRAIL_PEAK_M30 = dict(
     **TRAIL_PEAK_M30,
     wick_filter_threshold=0.40,
@@ -74,6 +79,16 @@ WICK_REVERSE_M30 = dict(
     **TRAIL_PEAK_M30,
     wick_filter_threshold=0.40,
     wick_reverse=True,
+)
+
+FRACSTOP_M30 = dict(
+    **TRAIL_PEAK_M30,
+    stop_fraction=0.45,
+)
+
+FRACSTOP_H1 = dict(
+    **TRAIL_PEAK_H1,
+    stop_fraction=0.45,
 )
 
 CONFIGS = {
@@ -88,7 +103,12 @@ CONFIGS = {
     "xauusd_m30":        XAUUSD_M30,
     "wick_filter_m30":       WICK_FILTER_M30,
     "wick_filter_h1":        WICK_FILTER_H1,
+    "partial_trail_peak_m30": PARTIAL_TRAIL_PEAK_M30,
+    "or_close_entry_m30":     dict(**TRAIL_PEAK_M30, entry_at_or_close=True),
+    "or_mid_stop_m30":        dict(**TRAIL_PEAK_M30, stop_at_or_mid=True),
     "wick_trail_peak_m30":   WICK_TRAIL_PEAK_M30,
     "wick_reverse_m30":      WICK_REVERSE_M30,
     "wick_reverse_h1":       dict(**TRAIL_PEAK_H1, wick_filter_threshold=0.40, wick_reverse=True),
+    "fracstop_m30":          FRACSTOP_M30,
+    "fracstop_h1":           FRACSTOP_H1,
 }

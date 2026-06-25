@@ -91,8 +91,11 @@ def build_setups(df, cfg):
     atr_series    = cfg.get("atr_series", None)
     atr_buf_mult  = cfg.get("atr_buffer_mult", 0.0)
     trend_series  = cfg.get("trend_series", None)
-    wick_thresh   = cfg.get("wick_filter_threshold", None)  # skip if adverse wick / range > thresh
-    wick_reverse  = cfg.get("wick_reverse", False)          # flip side instead of skipping
+    wick_thresh      = cfg.get("wick_filter_threshold", None)  # skip if adverse wick / range > thresh
+    wick_reverse     = cfg.get("wick_reverse", False)          # flip side instead of skipping
+    entry_at_or_close = cfg.get("entry_at_or_close", False)   # enter at OR bar close vs next bar open
+    stop_at_or_mid    = cfg.get("stop_at_or_mid", False)      # stop at OR midpoint instead of OR low/high
+    stop_fraction     = cfg.get("stop_fraction", None)        # stop at or_low + frac*or_range (0=low, 0.5=mid, 1=high)
 
     df = df.copy()
     df["_hour"] = df.index.hour
@@ -126,10 +129,25 @@ def build_setups(df, cfg):
         if atr_buf_mult > 0 and pd.isna(atr_val):
             continue
 
+        or_mid = (or_high + or_low) / 2
         if or_close > or_open:
-            side, initial_stop = 1, or_low - buffer
+            side = 1
+            if stop_fraction is not None:
+                raw_stop = or_low + stop_fraction * or_range
+            elif stop_at_or_mid:
+                raw_stop = or_mid
+            else:
+                raw_stop = or_low
+            initial_stop = raw_stop - buffer
         elif or_close < or_open:
-            side, initial_stop = -1, or_high + buffer
+            side = -1
+            if stop_fraction is not None:
+                raw_stop = or_high - stop_fraction * or_range
+            elif stop_at_or_mid:
+                raw_stop = or_mid
+            else:
+                raw_stop = or_high
+            initial_stop = raw_stop + buffer
         else:
             continue
 
@@ -163,7 +181,14 @@ def build_setups(df, cfg):
             entry_bar    = rest.iloc[0]
             outcome_bars = rest.iloc[1:]
 
-        entry = entry_bar["open"]
+        entry = or_close if entry_at_or_close else entry_bar["open"]
+        # guard: stop must be on the losing side of entry
+        if side == 1 and initial_stop >= entry:
+            rejected += 1
+            continue
+        if side == -1 and initial_stop <= entry:
+            rejected += 1
+            continue
         stop_dist = abs(entry - initial_stop)
         if stop_dist == 0:
             continue
