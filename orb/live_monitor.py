@@ -119,6 +119,7 @@ def load_state(state_file):
         "last_processed_bar": None, "open_position": None,
         "or_open": None, "or_close": None, "or_high": None, "or_low": None,
         "or_recorded_date": None, "waiting_for_entry": False,
+        "virtual_aum": 25000.0,
     }
 
 
@@ -168,10 +169,13 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
         if hit_stop or is_session_end:
             exit_price   = current_stop if hit_stop else bar["close"]
             pnl_per_unit = side * (exit_price - entry)
-            reason       = "stop hit" if hit_stop else "session end"
+            dollar_pnl   = pnl_per_unit * pos["size"]
+            state["virtual_aum"] += dollar_pnl
+            reason = "stop hit" if hit_stop else "session end"
             log(tag, f"EXIT: side={'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
                 f"exit={exit_price:.2f} reason={reason} pnl_per_unit={pnl_per_unit:.2f} "
-                f"size={pos['size']} breakeven_was_triggered={pos['breakeven_triggered']}")
+                f"size={pos['size']} breakeven_was_triggered={pos['breakeven_triggered']} "
+                f"virtual_aum now ${state['virtual_aum']:,.2f}")
             if not DRY_RUN:
                 log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED. Add mt5.order_send() close logic here.")
             state["open_position"] = None
@@ -232,8 +236,7 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
             entry     = float(bar["open"])
             stop_dist = abs(entry - stop_price)
             if stop_dist >= entry * MIN_STOP_PCT:
-                account_info = mt5.account_info()
-                aum    = account_info.equity if account_info else 25000
+                aum    = state["virtual_aum"]
                 shares = float(np.floor(min(aum * RISK / stop_dist, MAX_LEV * aum / entry)))
                 if shares <= 0:
                     log(tag, f"Signal skipped: size rounds to 0 (equity=${aum:,.2f} stop_dist={stop_dist:.2f})")

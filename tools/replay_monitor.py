@@ -102,6 +102,7 @@ for tag, cfg in arms.items():
         "or_low":             None,
         "or_recorded_date":   None,
         "waiting_for_entry":  False,
+        "virtual_aum":        25000.0,
     }
 
     bars = bar_cache[cfg["timeframe"]]
