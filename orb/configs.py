@@ -89,7 +89,8 @@ TRAIL_TIGHT_M30 = dict(
 
 TRAIL_STEP_M30 = dict(
     **TRAIL_PEAK_M30,
-    trail_steps=[(1.5, 0.25), (3.0, 0.1)],
+    trail_r_tight=0.25,
+    trail_switch_r=1.5,
 )
 
 TRAIL_STEP_BODY_M30 = dict(

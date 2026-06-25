@@ -3,7 +3,7 @@ Five-arm ORB live monitor (M30 only — H1 arms on hold):
   CTRL-M30         — trailing_m30        (breakeven lock, control arm)
   TRAILPEAK-M30    — trail_peak_m30      (1R trailing peak)
   TIGHTRAIL-M30    — trail_tight_m30     (trail_peak + tighten to 0.25R once profit >= 2R)
-  STEPTRAIL-M30    — trail_step_m30      (trail_peak + step: 0.25R at +1.5R profit, 0.1R at +3R profit)
+  STEPTRAIL-M30    — trail_step_m30      (trail_peak + tighten to 0.25R once profit >= 1.5R)
   BODYSTEP-M30     — trail_step_body_m30 (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
 
 CTRL-M30 is the live reference. H1 arms are paused pending further research.
@@ -97,9 +97,9 @@ STRATEGIES = {
         "breakeven_trigger_r":  TRAIL_STEP_M30["breakeven_trigger_r"],
         "trail_peak":           True,
         "trail_r":              TRAIL_STEP_M30["trail_r"],
-        "trail_r_tight":        None,
-        "trail_switch_r":       2.0,
-        "trail_steps":          TRAIL_STEP_M30["trail_steps"],
+        "trail_r_tight":        TRAIL_STEP_M30["trail_r_tight"],
+        "trail_switch_r":       TRAIL_STEP_M30["trail_switch_r"],
+        "trail_steps":          None,
         "min_or_body_ratio":    None,
         "stop_fraction":        None,
         "state_file":           "orb_state_steptrail_m30.json",
@@ -112,9 +112,9 @@ STRATEGIES = {
         "breakeven_trigger_r":  TRAIL_STEP_BODY_M30["breakeven_trigger_r"],
         "trail_peak":           True,
         "trail_r":              TRAIL_STEP_BODY_M30["trail_r"],
-        "trail_r_tight":        None,
-        "trail_switch_r":       2.0,
-        "trail_steps":          TRAIL_STEP_BODY_M30["trail_steps"],
+        "trail_r_tight":        TRAIL_STEP_BODY_M30["trail_r_tight"],
+        "trail_switch_r":       TRAIL_STEP_BODY_M30["trail_switch_r"],
+        "trail_steps":          None,
         "min_or_body_ratio":    TRAIL_STEP_BODY_M30["min_or_body_ratio"],
         "stop_fraction":        None,
         "state_file":           "orb_state_bodystep_m30.json",
@@ -404,7 +404,7 @@ def main_loop():
     log("SYS", f"=== ORB five-arm monitor starting (M30 only) === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
     if DRY_RUN:
         log("SYS", "DRY_RUN=True: logging only, no real orders.")
-    log("SYS", "Arms: CTRL-M30 = breakeven-lock (reference). TRAILPEAK-M30 = trail 1R. TIGHTRAIL-M30 = tighten 0.25R@+2R. STEPTRAIL-M30 = step 0.25R@+1.5R/0.1R@+3R. BODYSTEP-M30 = STEPTRAIL + skip doji OR (body/range>=0.20). H1 on hold.")
+    log("SYS", "Arms: CTRL-M30 = breakeven-lock (reference). TRAILPEAK-M30 = trail 1R. TIGHTRAIL-M30 = tighten 0.25R@+2R. STEPTRAIL-M30 = tighten 0.25R@+1.5R. BODYSTEP-M30 = STEPTRAIL + skip doji OR (body/range>=0.20). H1 on hold.")
     log("SYS", "Purpose: confirm whether trail-peak and fracstop advantages hold live. Not six independent strategies.")
     for tag, cfg in STRATEGIES.items():
         frac_str = f" stop_frac={cfg['stop_fraction']}" if cfg.get("stop_fraction") else ""
