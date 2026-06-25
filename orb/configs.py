@@ -1,0 +1,68 @@
+# Production configs — the two live/paper-trading variants
+TRAILING_M30 = dict(
+    symbol="USTEC", timeframe="M30", start_date="2024-01-01",
+    min_session_bars=16, min_rest_of_day=10, lookout_bars=40,
+    risk=0.01, max_lev=4, aum_0=25000,
+    use_trailing_stop=True, breakeven_trigger_r=1.0,
+    session_open_hour=14, end_of_session_hour=23,
+)
+
+TRAILING_H1 = dict(
+    symbol="USTEC", timeframe="H1", start_date="2024-01-01",
+    min_session_bars=8, min_rest_of_day=5, lookout_bars=20,
+    risk=0.01, max_lev=4, aum_0=25000,
+    use_trailing_stop=True, breakeven_trigger_r=1.0,
+    session_open_hour=14, end_of_session_hour=23,
+)
+
+# Research / comparison configs
+BASELINE_M30 = dict(
+    symbol="USTEC", timeframe="M30", start_date="2024-01-01",
+    min_session_bars=16, min_rest_of_day=10, lookout_bars=40,
+    risk=0.01, max_lev=4, aum_0=25000,
+    use_trailing_stop=False,
+)
+
+ENTRY_CONFIRM_M30 = dict(
+    **TRAILING_M30,
+    require_entry_confirm=True,
+)
+
+PARTIAL_M30 = dict(
+    **TRAILING_M30,
+    partial_fraction=0.5,
+)
+
+ATR_BUFFER_M30 = dict(
+    **TRAILING_M30,
+    atr_buffer_mult=0.05,
+)
+
+TRAIL_PEAK_M30 = dict(
+    **TRAILING_M30,
+    trail_peak=True, trail_r=1.0,
+)
+
+TRAIL_PEAK_H1 = dict(
+    **TRAILING_H1,
+    trail_peak=True, trail_r=1.0,
+)
+
+XAUUSD_M30 = dict(
+    symbol="XAUUSD", timeframe="M30", start_date="2024-01-01",
+    min_session_bars=16, min_rest_of_day=10, lookout_bars=40,
+    risk=0.01, max_lev=4, aum_0=25000,
+    use_trailing_stop=True, breakeven_trigger_r=1.0,
+)
+
+CONFIGS = {
+    "trailing_m30":      TRAILING_M30,
+    "trail_peak_m30":    TRAIL_PEAK_M30,
+    "trail_peak_h1":     TRAIL_PEAK_H1,
+    "trailing_h1":       TRAILING_H1,
+    "baseline_m30":      BASELINE_M30,
+    "entry_confirm_m30": ENTRY_CONFIRM_M30,
+    "partial_m30":       PARTIAL_M30,
+    "atr_buffer_m30":    ATR_BUFFER_M30,
+    "xauusd_m30":        XAUUSD_M30,
+}

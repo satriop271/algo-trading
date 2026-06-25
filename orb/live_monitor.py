@@ -1,0 +1,304 @@
+"""
+Four-arm ORB live monitor:
+  CTRL-M30   — trailing_m30    (breakeven lock, control arm)
+  CTRL-H1    — trailing_h1     (breakeven lock, control arm)
+  EXP-M30    — trail_peak_m30  (1R trailing peak, experiment arm)
+  EXP-H1     — trail_peak_h1   (1R trailing peak, experiment arm)
+
+All four run simultaneously in DRY_RUN by default. The control arms are the
+live reference — they confirm whether the trail-peak backtested advantage holds
+going forward. Do not treat the four arms as four independent strategies.
+
+Usage:
+    python -m orb.live_monitor                  # DRY_RUN=True (default, safe)
+    python -m orb.live_monitor --dry-run false  # real orders — only when ready
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime
+
+import MetaTrader5 as mt5
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from orb.configs import TRAILING_M30, TRAILING_H1, TRAIL_PEAK_M30, TRAIL_PEAK_H1
+
+# ---------------------------------------------------------------------------
+# Safety flag — default TRUE, must be explicitly overridden on the command line
+# ---------------------------------------------------------------------------
+parser = argparse.ArgumentParser()
+parser.add_argument("--dry-run", default="true", choices=["true", "false"],
+                    help="true (default) = log only, false = live orders")
+args = parser.parse_args()
+DRY_RUN = args.dry_run.lower() != "false"
+
+# ---------------------------------------------------------------------------
+# Constants shared across all four arms
+# ---------------------------------------------------------------------------
+SYMBOL       = TRAILING_M30["symbol"]
+RISK         = TRAILING_M30["risk"]
+MAX_LEV      = TRAILING_M30["max_lev"]
+MIN_STOP_PCT = 0.0015
+POLL_SECONDS = 60
+LOG_FILE     = "orb_quad_live_log.txt"
+
+TF_MAP = {"M30": mt5.TIMEFRAME_M30, "H1": mt5.TIMEFRAME_H1}
+
+# ---------------------------------------------------------------------------
+# Four strategy arms — each gets its own state file and log tag
+# Control arms (CTRL-*): breakeven lock — the live reference baseline
+# Experiment arms (EXP-*): 1R trailing peak — the variant under evaluation
+# ---------------------------------------------------------------------------
+STRATEGIES = {
+    "CTRL-M30": {
+        "timeframe":            TF_MAP["M30"],
+        "session_open_hour":    TRAILING_M30["session_open_hour"],
+        "end_of_session_hour":  TRAILING_M30["end_of_session_hour"],
+        "breakeven_trigger_r":  TRAILING_M30["breakeven_trigger_r"],
+        "trail_peak":           False,
+        "trail_r":              1.0,
+        "state_file":           "orb_state_ctrl_m30.json",
+        "role":                 "CONTROL",
+    },
+    "CTRL-H1": {
+        "timeframe":            TF_MAP["H1"],
+        "session_open_hour":    TRAILING_H1["session_open_hour"],
+        "end_of_session_hour":  TRAILING_H1["end_of_session_hour"],
+        "breakeven_trigger_r":  TRAILING_H1["breakeven_trigger_r"],
+        "trail_peak":           False,
+        "trail_r":              1.0,
+        "state_file":           "orb_state_ctrl_h1.json",
+        "role":                 "CONTROL",
+    },
+    "EXP-M30": {
+        "timeframe":            TF_MAP["M30"],
+        "session_open_hour":    TRAIL_PEAK_M30["session_open_hour"],
+        "end_of_session_hour":  TRAIL_PEAK_M30["end_of_session_hour"],
+        "breakeven_trigger_r":  TRAIL_PEAK_M30["breakeven_trigger_r"],
+        "trail_peak":           True,
+        "trail_r":              TRAIL_PEAK_M30["trail_r"],
+        "state_file":           "orb_state_exp_m30.json",
+        "role":                 "EXPERIMENT",
+    },
+    "EXP-H1": {
+        "timeframe":            TF_MAP["H1"],
+        "session_open_hour":    TRAIL_PEAK_H1["session_open_hour"],
+        "end_of_session_hour":  TRAIL_PEAK_H1["end_of_session_hour"],
+        "breakeven_trigger_r":  TRAIL_PEAK_H1["breakeven_trigger_r"],
+        "trail_peak":           True,
+        "trail_r":              TRAIL_PEAK_H1["trail_r"],
+        "state_file":           "orb_state_exp_h1.json",
+        "role":                 "EXPERIMENT",
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+def log(tag, msg):
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{timestamp}] [{tag}] {msg}"
+    print(line)
+    with open(LOG_FILE, "a") as f:
+        f.write(line + "\n")
+
+
+# ---------------------------------------------------------------------------
+# State persistence
+# ---------------------------------------------------------------------------
+
+def load_state(state_file):
+    if os.path.exists(state_file):
+        with open(state_file) as f:
+            return json.load(f)
+    return {
+        "last_processed_bar": None, "open_position": None,
+        "or_open": None, "or_close": None, "or_high": None, "or_low": None,
+        "or_recorded_date": None, "waiting_for_entry": False,
+    }
+
+
+def save_state(state_file, state):
+    with open(state_file, "w") as f:
+        json.dump(state, f, default=str)
+
+
+def get_latest_closed_bar(symbol, timeframe):
+    rates = mt5.copy_rates_from_pos(symbol, timeframe, 1, 1)
+    if rates is None or len(rates) == 0:
+        return None
+    return rates[0]
+
+
+# ---------------------------------------------------------------------------
+# Core bar processing
+# datetime.utcfromtimestamp() is intentional (matches backtest UTC convention)
+# waiting_for_entry flag is intentional (hour-only checks break on M30)
+# peak_price is stored in open_position state for trail_peak arms
+# ---------------------------------------------------------------------------
+
+def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
+                breakeven_trigger_r, trail_peak, trail_r):
+    bar_time = datetime.utcfromtimestamp(int(bar["time"]))
+    bar_key  = bar_time.isoformat()
+
+    if state["last_processed_bar"] == bar_key:
+        return state
+
+    state["last_processed_bar"] = bar_key
+    hour      = bar_time.hour
+    today_str = bar_time.date().isoformat()
+
+    # --- manage open position ---
+    if state["open_position"] is not None:
+        pos                 = state["open_position"]
+        side              = pos["side"]
+        current_stop      = pos["current_stop"]
+        initial_stop_dist = pos["initial_stop_dist"]
+        entry             = pos["entry"]
+
+        hit_stop       = (side == 1 and bar["low"] <= current_stop) or \
+                         (side == -1 and bar["high"] >= current_stop)
+        is_session_end = hour >= end_of_session_hour
+
+        if hit_stop or is_session_end:
+            exit_price   = current_stop if hit_stop else bar["close"]
+            pnl_per_unit = side * (exit_price - entry)
+            reason       = "stop hit" if hit_stop else "session end"
+            log(tag, f"EXIT: side={'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
+                f"exit={exit_price:.2f} reason={reason} pnl_per_unit={pnl_per_unit:.2f} "
+                f"size={pos['size']} breakeven_was_triggered={pos['breakeven_triggered']}")
+            if not DRY_RUN:
+                log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED. Add mt5.order_send() close logic here.")
+            state["open_position"] = None
+        else:
+            if not pos["breakeven_triggered"]:
+                triggered = (
+                    (side == 1 and bar["high"] >= entry + breakeven_trigger_r * initial_stop_dist) or
+                    (side == -1 and bar["low"]  <= entry - breakeven_trigger_r * initial_stop_dist)
+                )
+                if triggered:
+                    pos["breakeven_triggered"] = True
+                    if trail_peak:
+                        pos["peak_price"] = bar["high"] if side == 1 else bar["low"]
+                        log(tag, f"Trail-peak trigger: peak_price set to {pos['peak_price']:.2f}")
+                    else:
+                        pos["current_stop"] = entry
+                        log(tag, f"Breakeven triggered: stop locked at entry ({entry:.2f})")
+
+            if pos["breakeven_triggered"] and trail_peak:
+                # trail stop 1R behind running peak — ratchet only, never widens
+                if side == 1:
+                    pos["peak_price"]   = max(pos["peak_price"], bar["high"])
+                    new_stop            = pos["peak_price"] - trail_r * initial_stop_dist
+                    pos["current_stop"] = max(pos["current_stop"], new_stop)
+                else:
+                    pos["peak_price"]   = min(pos["peak_price"], bar["low"])
+                    new_stop            = pos["peak_price"] + trail_r * initial_stop_dist
+                    pos["current_stop"] = min(pos["current_stop"], new_stop)
+
+            state["open_position"] = pos
+
+    # --- opening range recording ---
+    minute = bar_time.minute
+    if hour == session_open_hour and minute == 0:
+        state["or_open"]           = float(bar["open"])
+        state["or_close"]          = float(bar["close"])
+        state["or_high"]           = float(bar["high"])
+        state["or_low"]            = float(bar["low"])
+        state["or_recorded_date"]  = today_str
+        state["waiting_for_entry"] = True
+        log(tag, f"OR recorded {today_str}: open={bar['open']:.2f} close={bar['close']:.2f} "
+            f"high={bar['high']:.2f} low={bar['low']:.2f}")
+
+    # --- entry on the bar after the OR ---
+    elif (state.get("waiting_for_entry") and state["or_recorded_date"] == today_str
+          and state["open_position"] is None):
+        state["waiting_for_entry"] = False
+        or_open, or_close = state["or_open"], state["or_close"]
+        or_high, or_low   = state["or_high"], state["or_low"]
+
+        side = None
+        if or_close > or_open:
+            side, stop_price = 1, or_low
+        elif or_close < or_open:
+            side, stop_price = -1, or_high
+
+        if side is not None:
+            entry     = float(bar["open"])
+            stop_dist = abs(entry - stop_price)
+            if stop_dist >= entry * MIN_STOP_PCT:
+                account_info = mt5.account_info()
+                aum    = account_info.equity if account_info else 25000
+                shares = float(np.floor(min(aum * RISK / stop_dist, MAX_LEV * aum / entry)))
+                if shares <= 0:
+                    log(tag, f"Signal skipped: size rounds to 0 (equity=${aum:,.2f} stop_dist={stop_dist:.2f})")
+                else:
+                    log(tag, f"ENTRY: {'LONG' if side==1 else 'SHORT'} entry={entry:.2f} "
+                        f"stop={stop_price:.2f} size={shares} equity=${aum:,.2f}")
+                    if not DRY_RUN:
+                        log(tag, "  -> LIVE ORDER PLACEMENT NOT YET IMPLEMENTED. Add mt5.order_send() open logic here.")
+                if shares > 0:
+                    state["open_position"] = {
+                        "side": side, "entry": entry, "current_stop": stop_price,
+                        "initial_stop_dist": stop_dist, "size": shares,
+                        "breakeven_triggered": False, "peak_price": entry,
+                    }
+            else:
+                log(tag, f"Signal skipped: stop_dist {stop_dist:.2f} below floor ({entry * MIN_STOP_PCT:.2f})")
+        else:
+            log(tag, "OR flat (open == close), no signal today.")
+
+    return state
+
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
+
+def main_loop():
+    states    = {tag: load_state(cfg["state_file"]) for tag, cfg in STRATEGIES.items()}
+    last_keys = {tag: states[tag].get("last_processed_bar") for tag in STRATEGIES}
+
+    log("SYS", f"=== ORB quad monitor starting === symbol={SYMBOL} DRY_RUN={DRY_RUN}")
+    if DRY_RUN:
+        log("SYS", "DRY_RUN=True: logging only, no real orders.")
+    log("SYS", "Arms: CTRL-M30/H1 = breakeven-lock (control). EXP-M30/H1 = trail-peak (experiment).")
+    log("SYS", "Purpose: confirm whether trail-peak backtested advantage holds live. Not four independent strategies.")
+    for tag, cfg in STRATEGIES.items():
+        log("SYS", f"  [{cfg['role']:10s}] {tag}: tf={cfg['timeframe']} "
+            f"session={cfg['session_open_hour']}:00 trail_peak={cfg['trail_peak']}")
+
+    while True:
+        if not mt5.initialize():
+            log("SYS", f"MT5 connect failed: {mt5.last_error()}. Retry in {POLL_SECONDS}s.")
+            time.sleep(POLL_SECONDS)
+            continue
+
+        if not mt5.symbol_select(SYMBOL, True):
+            log("SYS", f"Symbol select failed: {mt5.last_error()}")
+            time.sleep(POLL_SECONDS)
+            continue
+
+        for tag, cfg in STRATEGIES.items():
+            bar = get_latest_closed_bar(SYMBOL, cfg["timeframe"])
+            if bar is not None:
+                states[tag] = process_bar(
+                    tag, bar, states[tag],
+                    cfg["session_open_hour"], cfg["end_of_session_hour"],
+                    cfg["breakeven_trigger_r"], cfg["trail_peak"], cfg["trail_r"],
+                )
+                if states[tag]["last_processed_bar"] != last_keys[tag]:
+                    save_state(cfg["state_file"], states[tag])
+                    last_keys[tag] = states[tag]["last_processed_bar"]
+
+        mt5.shutdown()
+        time.sleep(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    main_loop()

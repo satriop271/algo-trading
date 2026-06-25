@@ -1,0 +1,448 @@
+import csv
+import os
+from datetime import datetime
+
+import pandas as pd
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# MT5 data loading
+# ---------------------------------------------------------------------------
+
+def load_mt5_data(symbol, timeframe_label, start_date=None):
+    import MetaTrader5 as mt5
+    tf_map = {
+        "M5": mt5.TIMEFRAME_M5, "M15": mt5.TIMEFRAME_M15,
+        "M30": mt5.TIMEFRAME_M30, "H1": mt5.TIMEFRAME_H1,
+        "D1": mt5.TIMEFRAME_D1,
+    }
+    if timeframe_label not in tf_map:
+        raise ValueError(f"Unknown timeframe: {timeframe_label}")
+
+    if not mt5.initialize():
+        raise RuntimeError(f"MT5 init failed: {mt5.last_error()}")
+    if not mt5.symbol_select(symbol, True):
+        mt5.shutdown()
+        raise RuntimeError(f"Symbol select failed: {mt5.last_error()}")
+
+    info = mt5.symbol_info(symbol)
+    spread_cost_per_unit = info.point * info.spread
+
+    all_chunks = []
+    pos = 0
+    while True:
+        rates = mt5.copy_rates_from_pos(symbol, tf_map[timeframe_label], pos, 99000)
+        if rates is None or len(rates) == 0:
+            break
+        all_chunks.append(pd.DataFrame(rates))
+        if len(rates) < 99000:
+            break
+        pos += 99000
+        if pos > 2_000_000:
+            break
+    mt5.shutdown()
+
+    df = pd.concat(all_chunks, ignore_index=True)
+    df = df.drop_duplicates(subset="time").sort_values("time").reset_index(drop=True)
+    df["time"] = pd.to_datetime(df["time"], unit="s")
+    df = df.set_index("time")
+    df = df.rename(columns={"tick_volume": "volume"})
+    df = df[["open", "high", "low", "close", "volume"]].dropna()
+
+    if start_date:
+        df = df[df.index >= start_date]
+        print(f"Loaded {len(df)} {timeframe_label} bars from {start_date}: {df.index.min()} to {df.index.max()}")
+    else:
+        print(f"Loaded {len(df)} {timeframe_label} bars: {df.index.min()} to {df.index.max()}")
+
+    return df, spread_cost_per_unit
+
+
+def detect_session_hour(df):
+    avg_vol = df.groupby(df.index.hour)["volume"].mean()
+    return int(avg_vol.drop(0, errors="ignore").idxmax())
+
+
+# ---------------------------------------------------------------------------
+# Setup building — all ORB variants via cfg flags
+# ---------------------------------------------------------------------------
+
+def build_setups(df, cfg):
+    """
+    cfg keys (all optional except min_session_bars, min_rest_of_day):
+        or_bars              int   default 1
+        use_trailing_stop    bool  default False
+        breakeven_trigger_r  float default 1.0
+        require_entry_confirm bool default False
+        partial_fraction     float default None  (enables partial-close recording)
+        atr_series           Series default None
+        atr_buffer_mult      float default 0.0
+        trend_series         Series default None  (adds 'trend' column to output)
+    """
+    or_bars_n     = cfg.get("or_bars", 1)
+    min_sb        = cfg["min_session_bars"]
+    min_rod       = cfg["min_rest_of_day"]
+    use_trailing  = cfg.get("use_trailing_stop", False)
+    be_r          = cfg.get("breakeven_trigger_r", 1.0)
+    trail_peak    = cfg.get("trail_peak", False)   # True = trail at peak-N*R after trigger
+    trail_r       = cfg.get("trail_r", 1.0)        # R-multiple behind peak
+    req_confirm   = cfg.get("require_entry_confirm", False)
+    partial_frac  = cfg.get("partial_fraction", None)
+    atr_series    = cfg.get("atr_series", None)
+    atr_buf_mult  = cfg.get("atr_buffer_mult", 0.0)
+    trend_series  = cfg.get("trend_series", None)
+
+    df = df.copy()
+    df["_hour"] = df.index.hour
+    df["_date"] = df.index.date
+    session_open_hour = detect_session_hour(df)
+    print(f"Detected session open hour: {session_open_hour}:00")
+
+    records = []
+    rejected = 0
+
+    for day, day_df in df.groupby("_date"):
+        day_df = day_df.sort_index()
+        session = day_df[day_df["_hour"] >= session_open_hour]
+        min_bars_needed = min_sb + (1 if req_confirm else 0)
+        if len(session) < min_bars_needed:
+            continue
+
+        or_bars = session.iloc[:or_bars_n]
+        or_open  = or_bars["open"].iloc[0]
+        or_close = or_bars["close"].iloc[-1]
+        or_high  = or_bars["high"].max()
+        or_low   = or_bars["low"].min()
+        or_range = or_high - or_low
+        if or_range == 0 or pd.isna(or_range):
+            continue
+
+        day_ts = pd.Timestamp(day)
+        atr_val = atr_series.get(day_ts, np.nan) if atr_series is not None else np.nan
+        buffer  = atr_buf_mult * atr_val if not pd.isna(atr_val) else 0.0
+        if atr_buf_mult > 0 and pd.isna(atr_val):
+            continue
+
+        if or_close > or_open:
+            side, initial_stop = 1, or_low - buffer
+        elif or_close < or_open:
+            side, initial_stop = -1, or_high + buffer
+        else:
+            continue
+
+        rest = session.iloc[or_bars_n:]
+        if len(rest) < min_rod + (1 if req_confirm else 0):
+            continue
+
+        if req_confirm:
+            candidate = rest.iloc[0]
+            ok = (side == 1 and candidate["close"] > candidate["open"]) or \
+                 (side == -1 and candidate["close"] < candidate["open"])
+            if not ok:
+                rejected += 1
+                continue
+            entry_bar    = rest.iloc[1]
+            outcome_bars = rest.iloc[2:]
+        else:
+            entry_bar    = rest.iloc[0]
+            outcome_bars = rest.iloc[1:]
+
+        entry = entry_bar["open"]
+        stop_dist = abs(entry - initial_stop)
+        if stop_dist == 0:
+            continue
+
+        current_stop        = initial_stop
+        breakeven_triggered = False
+        peak_price          = entry   # tracks best price seen after trigger fires
+        exit_price = outcome_bars.iloc[-1]["close"] if len(outcome_bars) > 0 else entry_bar["close"]
+        mae = 0.0  # worst adverse excursion in price units (≤ 0)
+        mfe = 0.0  # best favorable excursion in price units (≥ 0)
+
+        for _, bar in outcome_bars.iterrows():
+            if side == 1 and bar["low"] <= current_stop:
+                exit_price = current_stop
+                break
+            elif side == -1 and bar["high"] >= current_stop:
+                exit_price = current_stop
+                break
+
+            mae = min(mae, side * (bar["low"]  - entry) if side == 1 else side * (bar["high"] - entry))
+            mfe = max(mfe, side * (bar["high"] - entry) if side == 1 else side * (bar["low"]  - entry))
+
+            if (use_trailing or partial_frac is not None):
+                if not breakeven_triggered:
+                    if side == 1 and bar["high"] >= entry + be_r * stop_dist:
+                        breakeven_triggered = True
+                        peak_price = bar["high"]
+                    elif side == -1 and bar["low"] <= entry - be_r * stop_dist:
+                        breakeven_triggered = True
+                        peak_price = bar["low"]
+
+                if breakeven_triggered:
+                    if trail_peak:
+                        # trail stop at N*R behind the running peak
+                        if side == 1:
+                            peak_price   = max(peak_price, bar["high"])
+                            current_stop = max(current_stop, peak_price - trail_r * stop_dist)
+                        else:
+                            peak_price   = min(peak_price, bar["low"])
+                            current_stop = min(current_stop, peak_price + trail_r * stop_dist)
+                    else:
+                        # original behaviour: lock at breakeven
+                        current_stop = entry
+
+        rec = {
+            "date": day, "side": side, "entry": entry, "stop_dist": stop_dist,
+            "or_range": or_range, "weekday": day_ts.weekday(),
+            "exit_price": exit_price, "breakeven_triggered": breakeven_triggered,
+            "mae_r": mae / stop_dist, "mfe_r": mfe / stop_dist,
+        }
+        if partial_frac is not None:
+            rec["r_target_price"] = entry + side * be_r * stop_dist
+        if trend_series is not None:
+            rec["trend"] = trend_series.get(day_ts, np.nan)
+
+        records.append(rec)
+
+    if req_confirm:
+        print(f"Rejected {rejected} days where entry bar contradicted OR direction")
+
+    return pd.DataFrame(records)
+
+
+# ---------------------------------------------------------------------------
+# Equity curves
+# ---------------------------------------------------------------------------
+
+def run_equity_curve(setups, spread_cost, risk=0.01, max_lev=4, aum0=25000):
+    aum = aum0
+    curve, trades = [], []
+    for _, row in setups.iterrows():
+        shares = np.floor(min(aum * risk / row["stop_dist"], max_lev * aum / row["entry"]))
+        if shares > 0:
+            pnl = row["side"] * (row["exit_price"] - row["entry"]) * shares - shares * spread_cost
+            aum += pnl
+            trades.append({"date": row["date"], "side": row["side"], "pnl": pnl})
+        curve.append({"date": row["date"], "aum": aum})
+    return pd.DataFrame(curve), pd.DataFrame(trades)
+
+
+def run_equity_curve_partial(setups, spread_cost, partial_fraction=0.5, risk=0.01, max_lev=4, aum0=25000):
+    aum = aum0
+    curve, trades = [], []
+    for _, row in setups.iterrows():
+        total = np.floor(min(aum * risk / row["stop_dist"], max_lev * aum / row["entry"]))
+        if total <= 0:
+            curve.append({"date": row["date"], "aum": aum})
+            continue
+        if row["breakeven_triggered"]:
+            a = np.floor(total * partial_fraction)
+            b = total - a
+            pnl = (row["side"] * (row["r_target_price"] - row["entry"]) * a - a * spread_cost +
+                   row["side"] * (row["exit_price"] - row["entry"]) * b - b * spread_cost)
+        else:
+            pnl = row["side"] * (row["exit_price"] - row["entry"]) * total - total * spread_cost
+        aum += pnl
+        trades.append({"date": row["date"], "side": row["side"], "pnl": pnl})
+        curve.append({"date": row["date"], "aum": aum})
+    return pd.DataFrame(curve), pd.DataFrame(trades)
+
+
+def run_equity_curve_variable_risk(setups, spread_cost, risk_aligned=0.01, risk_counter=0.005, max_lev=4, aum0=25000):
+    aum = aum0
+    curve, trades = [], []
+    base_risk = max(risk_aligned, risk_counter)
+    for _, row in setups.iterrows():
+        aligned = row["side"] == row["trend"]
+        risk = risk_aligned if aligned else risk_counter
+        shares = np.floor(min(aum * risk / row["stop_dist"], max_lev * aum / row["entry"]))
+        if shares > 0:
+            pnl = row["side"] * (row["exit_price"] - row["entry"]) * shares - shares * spread_cost
+            aum += pnl
+            trades.append({"date": row["date"], "side": row["side"], "pnl": pnl, "aligned": aligned})
+        curve.append({"date": row["date"], "aum": aum})
+    return pd.DataFrame(curve), pd.DataFrame(trades)
+
+
+# ---------------------------------------------------------------------------
+# Stats helpers
+# ---------------------------------------------------------------------------
+
+def max_consecutive(trades_df, win=False):
+    if len(trades_df) == 0:
+        return 0
+    flags = trades_df["pnl"].values > 0 if win else trades_df["pnl"].values <= 0
+    best = cur = 0
+    for f in flags:
+        cur = cur + 1 if f else 0
+        best = max(best, cur)
+    return best
+
+
+def summary_stats(curve_df, aum0=25000):
+    if len(curve_df) == 0:
+        return {}
+    total_ret = curve_df["aum"].iloc[-1] / aum0 - 1
+    num_years = len(curve_df) / 252
+    cagr   = (1 + total_ret) ** (1 / num_years) - 1 if num_years > 0 and (1 + total_ret) > 0 else float("nan")
+    dr     = curve_df["aum"].pct_change().dropna()
+    sharpe = (dr.mean() / dr.std()) * np.sqrt(252) if dr.std() > 0 else float("nan")
+    nav    = curve_df["aum"].values
+    dd     = (nav - np.maximum.accumulate(nav)) / np.maximum.accumulate(nav)
+    return {"final": curve_df["aum"].iloc[-1], "return": total_ret, "cagr": cagr, "sharpe": sharpe, "maxdd": dd.min()}
+
+
+def _run_random_baseline(df, setups, n_trades, spread_cost, lookout_bars,
+                         n_simulations=200, risk=0.01, max_lev=4, aum0=25000):
+    rng = np.random.default_rng(99)
+    sl_pcts = (setups["stop_dist"] / setups["entry"]).values
+    closes, highs, lows = df["close"].values, df["high"].values, df["low"].values
+    n = len(df)
+    finals = []
+    for _ in range(n_simulations):
+        aum = aum0
+        for bar_i, side, sl_pct in zip(
+            rng.integers(50, n - lookout_bars - 5, size=n_trades),
+            rng.choice([1, -1], size=n_trades),
+            rng.choice(sl_pcts, size=n_trades),
+        ):
+            entry  = closes[bar_i]
+            sl_dist = entry * sl_pct
+            stop   = entry - side * sl_dist
+            shares = np.floor(min(aum * risk / sl_dist, max_lev * aum / entry))
+            if shares <= 0:
+                continue
+            exit_p = closes[min(bar_i + lookout_bars, n - 1)]
+            for j in range(bar_i + 1, min(bar_i + lookout_bars, n)):
+                if side == 1 and lows[j] <= stop:
+                    exit_p = stop; break
+                elif side == -1 and highs[j] >= stop:
+                    exit_p = stop; break
+            aum += side * (exit_p - entry) * shares - shares * spread_cost
+        finals.append(aum)
+    return np.array(finals)
+
+
+# ---------------------------------------------------------------------------
+# Analysis
+# ---------------------------------------------------------------------------
+
+def analyze(setups, df, spread_cost, label, cfg=None, equity_fn=None):
+    cfg = cfg or {}
+    aum0         = cfg.get("aum_0", 25000)
+    n_folds      = cfg.get("n_folds", 5)
+    lookout_bars = cfg.get("lookout_bars", 40)
+
+    if equity_fn is None:
+        equity_fn = lambda s, sc, aum0=aum0: run_equity_curve(
+            s, sc, risk=cfg.get("risk", 0.01), max_lev=cfg.get("max_lev", 4), aum0=aum0
+        )
+
+    print(f"\n--- {label} ---")
+    print(f"Setups: {len(setups)}")
+    if len(setups) == 0:
+        print("No setups.")
+        return
+
+    curve, trades = equity_fn(setups, spread_cost)
+    stats = summary_stats(curve, aum0)
+    print(f"Full-period: Final=${stats['final']:,.2f}  CAGR={stats['cagr']*100:.2f}%  "
+          f"Sharpe={stats['sharpe']:.3f}  MaxDD={stats['maxdd']*100:.2f}%  Trades={len(trades)}")
+
+    fragile_at = None
+    if len(trades) > 0:
+        wr = (trades["pnl"] > 0).mean()
+        print(f"Win rate: {wr:.2%}  Max consec losses: {max_consecutive(trades)}  "
+              f"Max consec wins: {max_consecutive(trades, win=True)}")
+        print(f"Worst: ${trades['pnl'].min():,.2f}   Best: ${trades['pnl'].max():,.2f}")
+        total_pnl = trades["pnl"].sum()
+        if total_pnl != 0:
+            sorted_pnl = trades["pnl"].sort_values(ascending=False)
+            for n in [10, 20, 50, 100]:
+                if n >= len(trades):
+                    continue
+                top = sorted_pnl.head(n).sum()
+                remainder = total_pnl - top
+                print(f"Top {n} of {len(trades)} trades: {top/total_pnl*100:.1f}% of profit")
+                if fragile_at is None and remainder <= 0:
+                    fragile_at = n
+            if fragile_at is not None:
+                print(f"WARNING — Fragile: profitability depends on top {fragile_at} trades (would flip negative without them).")
+            else:
+                print("Concentration check passed.")
+
+    if "breakeven_triggered" in setups.columns:
+        nt = setups["breakeven_triggered"].sum()
+        print(f"Breakeven triggered: {nt}/{len(setups)} ({nt/len(setups)*100:.1f}%)")
+
+    fold_size = len(setups) // n_folds
+    aum_wf = aum0
+    wf_curve = []
+    wf_stats = {}
+    rf = np.array([])
+    for fold in range(1, n_folds):
+        ts = fold * fold_size
+        te = (fold + 1) * fold_size if fold < n_folds - 1 else len(setups)
+        fc, _ = equity_fn(setups.iloc[ts:te], spread_cost, aum0=aum_wf)
+        if len(fc) > 0:
+            aum_wf = fc["aum"].iloc[-1]
+            wf_curve.append(fc)
+    if wf_curve:
+        wf_stats = summary_stats(pd.concat(wf_curve, ignore_index=True), aum0)
+        print(f"Walk-forward OOS: Final=${wf_stats['final']:,.2f}  CAGR={wf_stats['cagr']*100:.2f}%  "
+              f"Sharpe={wf_stats['sharpe']:.3f}  MaxDD={wf_stats['maxdd']*100:.2f}%")
+        rf = _run_random_baseline(df, setups, len(trades), spread_cost, lookout_bars,
+                                  risk=cfg.get("risk", 0.01), aum0=aum0)
+        print(f"Random baseline: mean=${rf.mean():,.2f}  Beat {(rf < wf_stats['final']).mean()*100:.1f}% of sims")
+
+    return {
+        "label": label,
+        "trades": len(trades),
+        "final_aum": stats["final"],
+        "cagr": stats["cagr"],
+        "sharpe": stats["sharpe"],
+        "maxdd": stats["maxdd"],
+        "wf_final_aum": wf_stats.get("final"),
+        "wf_cagr": wf_stats.get("cagr"),
+        "random_pct_beaten": float((rf < wf_stats["final"]).mean()) if len(rf) and wf_stats else None,
+        "concentration_fragile_at": fragile_at,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Experiment journal
+# ---------------------------------------------------------------------------
+
+def log_experiment(result, idea_type, notes="", path="journal.csv"):
+    """
+    Append one row to journal.csv for a completed backtest run.
+
+    idea_type: "new_idea" | "param_variant" | "feature_add"
+
+    Call this explicitly after analyze() for runs worth recording.
+    analyze() does NOT call it automatically.
+    """
+    def _fmt(v, scale=1, decimals=2):
+        return round(v * scale, decimals) if v is not None else ""
+
+    row = {
+        "timestamp":          datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
+        "label":              result["label"],
+        "idea_type":          idea_type,
+        "trades":             result["trades"],
+        "final_aum":          _fmt(result["final_aum"]),
+        "cagr_pct":           _fmt(result["cagr"], 100),
+        "sharpe":             _fmt(result["sharpe"], 1, 3),
+        "maxdd_pct":          _fmt(result["maxdd"], 100),
+        "wf_cagr_pct":        _fmt(result.get("wf_cagr"), 100),
+        "random_pct_beaten":  _fmt(result.get("random_pct_beaten"), 100, 1),
+        "fragile_at":         result.get("concentration_fragile_at") or "",
+        "notes":              notes,
+    }
+    is_new = not os.path.exists(path)
+    with open(path, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=row.keys())
+        if is_new:
+            w.writeheader()
+        w.writerow(row)

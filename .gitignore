@@ -1,0 +1,21 @@
+# Live monitor state files
+orb_state_*.json
+
+# Logs
+orb_quad_live_log.txt
+
+# Journal (local only — don't share real trade history)
+journal.csv
+
+# Claude Code local settings
+.claude/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Scorecard snapshots (generated locally)
+scorecard_*.txt
