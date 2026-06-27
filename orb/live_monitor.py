@@ -1,12 +1,13 @@
 """
-Five-arm ORB live monitor (M30, USTEC):
+Four-arm ORB live monitor (M30, USTEC):
 
   BODYSTEP-VOLFILT-M30        — trail_step_body + vol<1.5x  (99/yr, Sharpe 3.89)
   CLOSEBREAK-W1-M30           — close-breakout, no vol filter (73/yr, Sharpe 5.31) [reference vs VOLFILT]
-  CLOSEBREAK-VOLFILT-M30      — close-breakout + vol<2.0x + min_or_range=40  (49/yr, Sharpe 6.45) [primary]
-  CLOSEBREAK-VOLFILT-V2-M30   — same as VOLFILT + 2× risk when brk_dist<20% OR range  (reference vs V3)
-  CLOSEBREAK-VOLFILT-V3-M30   — V2 + second boost trigger: vol>1.3× 20d median  (primary+sizing)
-  CLOSEBREAK-VOLFILT-V4A-M30  — V3 + third boost trigger: 20d realized vol < 2.77% ann  (primary+sizing)
+  CLOSEBREAK-VOLFILT-M30      — close-breakout + vol<2.0x + min_or_range=40  (49/yr, Sharpe 6.45) [primary flat]
+  CLOSEBREAK-VOLFILT-V4A-M30  — VOLFILT + 2× when (dist<20%) OR (vol>1.3×) OR (rvol<2.77%)  [primary sizing]
+
+  V2 and V3 removed: V4a is a strict superset of both. Every trade V2/V3 would size at 2×,
+  V4a also sizes at 2×. Boost reason is logged per trade so signal tracking needs no separate arm.
 
 Arms removed after full-history validation confirmed they were superseded:
   CTRL, TRAILPEAK, TIGHTRAIL, STEPTRAIL, BODYSTEP (unfiltered), W2, W3
@@ -92,51 +93,7 @@ STRATEGIES = {
         "state_file":                "orb_state_closebreak_volfilt_m30.json",
         "close_breakout":            True,
     },
-    # V2: identical to VOLFILT but boosts position to 2× risk when the breakout
-    # bar closes barely past OR (<20% of OR range) — validated Z=3.07, beat 99.9% random
-    "CLOSEBREAK-VOLFILT-V2-M30": {
-        "timeframe":                 TF_M30,
-        "session_open_hour":         CLOSEBREAK_VOLFILT_M30["session_open_hour"],
-        "end_of_session_hour":       CLOSEBREAK_VOLFILT_M30["end_of_session_hour"],
-        "breakeven_trigger_r":       CLOSEBREAK_VOLFILT_M30["breakeven_trigger_r"],
-        "trail_r":                   CLOSEBREAK_VOLFILT_M30["trail_r"],
-        "trail_r_tight":             CLOSEBREAK_VOLFILT_M30["trail_r_tight"],
-        "trail_switch_r":            CLOSEBREAK_VOLFILT_M30["trail_switch_r"],
-        "min_or_body_ratio":         CLOSEBREAK_VOLFILT_M30["min_or_body_ratio"],
-        "close_break_stop_fraction": CLOSEBREAK_VOLFILT_M30["close_break_stop_fraction"],
-        "breakout_window":           CLOSEBREAK_VOLFILT_M30["breakout_window"],
-        "vol_filter_threshold":      CLOSEBREAK_VOLFILT_M30["vol_filter_threshold"],
-        "vol_filter_window":         CLOSEBREAK_VOLFILT_M30["vol_filter_window"],
-        "min_or_range":              CLOSEBREAK_VOLFILT_M30.get("min_or_range"),
-        "boost_dist_threshold":      0.20,   # barely-through breakout threshold
-        "boost_risk_multiplier":     2.0,    # 2× risk when dist < threshold
-        "state_file":                "orb_state_closebreak_volfilt_v2_m30.json",
-        "close_breakout":            True,
-    },
-    # V3: V2 + second independent 2× trigger: OR bar vol > 1.3× 20d median
-    # Logic: 2× risk if (dist<20%) OR (vol_ratio>1.3×), else 1%
-    # Validated: perm Z=3.31 beat 100%, vol adds over V2 at 96.4% Z=1.83, OOS avg +0.936R
-    "CLOSEBREAK-VOLFILT-V3-M30": {
-        "timeframe":                 TF_M30,
-        "session_open_hour":         CLOSEBREAK_VOLFILT_M30["session_open_hour"],
-        "end_of_session_hour":       CLOSEBREAK_VOLFILT_M30["end_of_session_hour"],
-        "breakeven_trigger_r":       CLOSEBREAK_VOLFILT_M30["breakeven_trigger_r"],
-        "trail_r":                   CLOSEBREAK_VOLFILT_M30["trail_r"],
-        "trail_r_tight":             CLOSEBREAK_VOLFILT_M30["trail_r_tight"],
-        "trail_switch_r":            CLOSEBREAK_VOLFILT_M30["trail_switch_r"],
-        "min_or_body_ratio":         CLOSEBREAK_VOLFILT_M30["min_or_body_ratio"],
-        "close_break_stop_fraction": CLOSEBREAK_VOLFILT_M30["close_break_stop_fraction"],
-        "breakout_window":           CLOSEBREAK_VOLFILT_M30["breakout_window"],
-        "vol_filter_threshold":      CLOSEBREAK_VOLFILT_M30["vol_filter_threshold"],
-        "vol_filter_window":         CLOSEBREAK_VOLFILT_M30["vol_filter_window"],
-        "min_or_range":              CLOSEBREAK_VOLFILT_M30.get("min_or_range"),
-        "boost_dist_threshold":      0.20,   # dist<20% triggers 2×
-        "boost_vol_threshold":       1.30,   # vol>1.3× also triggers 2×
-        "boost_risk_multiplier":     2.0,
-        "state_file":                "orb_state_closebreak_volfilt_v3_m30.json",
-        "close_breakout":            True,
-    },
-    # V4a: V3 + third independent 2× trigger: 20d annualized realized vol of OR bar returns < 2.77%
+    # V4a: 2× risk when (dist<20%) OR (vol>1.3×) OR (rvol<2.77% ann)
     # Logic: 2× risk if (dist<20%) OR (vol_ratio>1.3×) OR (rvol<2.77%), else 1%
     # Validated: standalone 100% Z=3.92, V3+ext 95.7% Z=1.73, OOS 3/3 folds, MC 100%
     "CLOSEBREAK-VOLFILT-V4A-M30": {

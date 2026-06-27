@@ -35,7 +35,7 @@ python -m orb.live_monitor                  # DRY_RUN=True (default, safe)
 python -m orb.live_monitor --dry-run false  # real orders — only when ready
 ```
 
-Runs **6 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base risk 1%/trade, $25k AUM start.
+Runs **4 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base risk 1%/trade, $25k AUM start.
 
 ### Active arms
 
@@ -44,8 +44,6 @@ Runs **6 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base ri
 | **BODYSTEP-VOLFILT-M30** | Trail family reference | OR bar direction → next bar open | OR edge | 1R → 0.25R at +1.5R | body ≥ 0.20 + vol < 1.5× 20d med | flat 1% |
 | **CLOSEBREAK-W1-M30** | Unfiltered CLOSEBREAK reference | 14:30 close breaks OR → enter 15:00 | OR ± 35% range | 1R → 0.25R at +1R | body ≥ 0.20 | flat 1% |
 | **CLOSEBREAK-VOLFILT-M30** | Primary flat-sizing arm | 14:30 close breaks OR → enter 15:00 | OR ± 35% range | 1R → 0.25R at +1R | body ≥ 0.20 + vol < 2.0× + OR ≥ 40pts | flat 1% |
-| **CLOSEBREAK-VOLFILT-V2-M30** | Sizing reference (dist only) | same as VOLFILT | same | same | same | **2% when dist<20%, else 1%** |
-| **CLOSEBREAK-VOLFILT-V3-M30** | Sizing reference (dist+vol) | same as VOLFILT | same | same | same | **2% when dist<20% OR vol>1.3×, else 1%** |
 | **CLOSEBREAK-VOLFILT-V4A-M30** | Primary variable-sizing arm | same as VOLFILT | same | same | same | **2% when dist<20% OR vol>1.3× OR rvol<2.77%, else 1%** |
 
 ### Backtest results (USTEC M30, 2023–2026, ~3.5 years)
@@ -55,11 +53,9 @@ Runs **6 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base ri
 | BODYSTEP-VOLFILT-M30 | 99 | 3.89 | 4.23 | −13.5% | +0.603R | 46% | 19 | 99.5% |
 | CLOSEBREAK-W1-M30 | 73 | 5.31 | 5.53 | −5.0% | +0.430R | 62% | 5 | 99.5% |
 | **CLOSEBREAK-VOLFILT-M30** | 49 | **6.45** | **6.85** | **−4.5%** | **+0.512R** | **67%** | **5** | **98%** |
-| CLOSEBREAK-VOLFILT-V2-M30 | 49† | 3.28 | — | −6.1% | +0.774R | 67% | 5 | 99.9% |
-| CLOSEBREAK-VOLFILT-V3-M30 | 49† | 3.44 | — | −6.7% | +0.891R | 67% | 5 | 100% |
 | CLOSEBREAK-VOLFILT-V4A-M30 | 49† | 3.56 | — | −8.4% | +0.968R | 67% | 5 | 100% |
 
-† Base trade count is 49/yr. N2x/yr (trades sized at 2%): V2 = 16.3/yr, V3 = 27.7/yr, V4a = 34.0/yr.
+† Base trade count is 49/yr. N2x/yr (trades sized at 2%) = 34.0/yr. Boost reason logged per trade — dist, vol, rvol, or any combination.
 
 All arms positive every year (2023–2026). Concentration risk present in all arms (ORB fat-tail P&L — expected).
 
@@ -84,6 +80,8 @@ All arms positive every year (2023–2026). Concentration risk present in all ar
 | BODYSTEP-M30 | BODYSTEP-VOLFILT | Vol filter improves Sharpe 3.18→3.89. |
 | CLOSEBREAK-W2-M30 | CLOSEBREAK-W1 | More breakout-window time = worse quality. W1 dominates strictly. |
 | CLOSEBREAK-W3-M30 | CLOSEBREAK-W1 | Same as above. |
+| CLOSEBREAK-VOLFILT-V2-M30 | V4a | V4a is a strict superset — every trade V2 sizes at 2×, V4a also sizes at 2×. |
+| CLOSEBREAK-VOLFILT-V3-M30 | V4a | Same as V2 — V4a subsumes all V3 sizing decisions plus adds rvol signal. |
 
 ---
 
