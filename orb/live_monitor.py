@@ -1,13 +1,15 @@
 """
-Eight-arm ORB live monitor (M30 only — H1 arms on hold):
-  CTRL-M30           — trailing_m30          (breakeven lock, control arm)
-  TRAILPEAK-M30      — trail_peak_m30        (1R trailing peak)
-  TIGHTRAIL-M30      — trail_tight_m30       (trail_peak + tighten to 0.25R once profit >= 2R)
-  STEPTRAIL-M30      — trail_step_m30        (trail_peak + tighten to 0.25R once profit >= 1.5R)
-  BODYSTEP-M30       — trail_step_body_m30   (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
-  CLOSEBREAK-W1-M30  — close_breakout_m30    (close-breakout window=1, OR+35% stop)
-  CLOSEBREAK-W2-M30  — close_breakout_w2_m30 (close-breakout window=2, OR+35% stop)
-  CLOSEBREAK-W3-M30  — close_breakout_w3_m30 (close-breakout window=3, OR+35% stop)
+Ten-arm ORB live monitor (M30 only — H1 arms on hold):
+  CTRL-M30                — trailing_m30              (breakeven lock, control arm)
+  TRAILPEAK-M30           — trail_peak_m30             (1R trailing peak)
+  TIGHTRAIL-M30           — trail_tight_m30            (trail_peak + tighten to 0.25R once profit >= 2R)
+  STEPTRAIL-M30           — trail_step_m30             (trail_peak + tighten to 0.25R once profit >= 1.5R)
+  BODYSTEP-M30            — trail_step_body_m30        (STEPTRAIL + skip doji OR bars, body/range >= 0.20)
+  BODYSTEP-VOLFILT-M30    — bodystep_volfilt_m30       (BODYSTEP + skip OR bars with vol > 1.5x 20d median)
+  CLOSEBREAK-W1-M30       — close_breakout_m30         (close-breakout window=1, OR+35% stop)
+  CLOSEBREAK-W2-M30       — close_breakout_w2_m30      (close-breakout window=2, OR+35% stop)
+  CLOSEBREAK-W3-M30       — close_breakout_w3_m30      (close-breakout window=3, OR+35% stop)
+  CLOSEBREAK-VOLFILT-M30  — closebreak_volfilt_m30     (CLOSEBREAK-W1 + skip OR bars with vol > 2.0x 20d median)
 
 CTRL-M30 is the live reference. H1 arms are paused pending further research.
 Do not treat the arms as independent strategies.
@@ -28,7 +30,9 @@ import MetaTrader5 as mt5
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from orb.configs import TRAILING_M30, TRAIL_PEAK_M30, TRAIL_TIGHT_M30, TRAIL_STEP_M30, TRAIL_STEP_BODY_M30, CLOSE_BREAKOUT_M30, CLOSE_BREAKOUT_W2_M30, CLOSE_BREAKOUT_W3_M30
+from orb.configs import (TRAILING_M30, TRAIL_PEAK_M30, TRAIL_TIGHT_M30, TRAIL_STEP_M30,
+                         TRAIL_STEP_BODY_M30, CLOSE_BREAKOUT_M30, CLOSE_BREAKOUT_W2_M30,
+                         CLOSE_BREAKOUT_W3_M30, BODYSTEP_VOLFILT_M30, CLOSEBREAK_VOLFILT_M30)
 
 # ---------------------------------------------------------------------------
 # Safety flag — default TRUE, must be explicitly overridden on the command line
@@ -170,6 +174,40 @@ STRATEGIES = {
         "role":                      "EXPERIMENT",
         "close_breakout":            True,
     },
+    "BODYSTEP-VOLFILT-M30": {
+        "timeframe":             TF_MAP["M30"],
+        "session_open_hour":     BODYSTEP_VOLFILT_M30["session_open_hour"],
+        "end_of_session_hour":   BODYSTEP_VOLFILT_M30["end_of_session_hour"],
+        "breakeven_trigger_r":   BODYSTEP_VOLFILT_M30["breakeven_trigger_r"],
+        "trail_peak":            True,
+        "trail_r":               BODYSTEP_VOLFILT_M30["trail_r"],
+        "trail_r_tight":         BODYSTEP_VOLFILT_M30["trail_r_tight"],
+        "trail_switch_r":        BODYSTEP_VOLFILT_M30["trail_switch_r"],
+        "trail_steps":           None,
+        "min_or_body_ratio":     BODYSTEP_VOLFILT_M30["min_or_body_ratio"],
+        "stop_fraction":         None,
+        "vol_filter_threshold":  BODYSTEP_VOLFILT_M30["vol_filter_threshold"],
+        "vol_filter_window":     BODYSTEP_VOLFILT_M30["vol_filter_window"],
+        "state_file":            "orb_state_bodystep_volfilt_m30.json",
+        "role":                  "EXPERIMENT",
+    },
+    "CLOSEBREAK-VOLFILT-M30": {
+        "timeframe":                 TF_MAP["M30"],
+        "session_open_hour":         CLOSEBREAK_VOLFILT_M30["session_open_hour"],
+        "end_of_session_hour":       CLOSEBREAK_VOLFILT_M30["end_of_session_hour"],
+        "breakeven_trigger_r":       CLOSEBREAK_VOLFILT_M30["breakeven_trigger_r"],
+        "trail_r":                   CLOSEBREAK_VOLFILT_M30["trail_r"],
+        "trail_r_tight":             CLOSEBREAK_VOLFILT_M30["trail_r_tight"],
+        "trail_switch_r":            CLOSEBREAK_VOLFILT_M30["trail_switch_r"],
+        "min_or_body_ratio":         CLOSEBREAK_VOLFILT_M30["min_or_body_ratio"],
+        "close_break_stop_fraction": CLOSEBREAK_VOLFILT_M30["close_break_stop_fraction"],
+        "breakout_window":           CLOSEBREAK_VOLFILT_M30["breakout_window"],
+        "vol_filter_threshold":      CLOSEBREAK_VOLFILT_M30["vol_filter_threshold"],
+        "vol_filter_window":         CLOSEBREAK_VOLFILT_M30["vol_filter_window"],
+        "state_file":                "orb_state_closebreak_volfilt_m30.json",
+        "role":                      "EXPERIMENT",
+        "close_breakout":            True,
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -244,6 +282,7 @@ def load_state(state_file):
         "or_open": None, "or_close": None, "or_high": None, "or_low": None,
         "or_recorded_date": None, "waiting_for_entry": False,
         "virtual_aum": 25000.0,
+        "or_vol_history": [],   # rolling list of past OR bar volumes for vol filter
     }
 
 
@@ -269,7 +308,7 @@ def get_latest_closed_bar(symbol, timeframe):
 def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
                 breakeven_trigger_r, trail_peak, trail_r, stop_fraction=None,
                 trail_r_tight=None, trail_switch_r=2.0, trail_steps=None,
-                min_or_body_ratio=None):
+                min_or_body_ratio=None, vol_filter_threshold=None, vol_filter_window=20):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
 
@@ -360,6 +399,11 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
         state["or_low"]            = float(bar["low"])
         state["or_recorded_date"]  = today_str
         state["waiting_for_entry"] = True
+        # update rolling OR volume history (keep last vol_filter_window+1 entries shifted)
+        if vol_filter_threshold is not None:
+            hist = state.get("or_vol_history", [])
+            hist.append(float(bar.get("tick_volume", bar.get("volume", 0))))
+            state["or_vol_history"] = hist[-(vol_filter_window + 1):]
         log(tag, f"OR recorded {today_str}: open={bar['open']:.2f} close={bar['close']:.2f} "
             f"high={bar['high']:.2f} low={bar['low']:.2f}")
 
@@ -385,6 +429,22 @@ def process_bar(tag, bar, state, session_open_hour, end_of_session_hour,
             if or_range > 0 and or_body / or_range < min_or_body_ratio:
                 log(tag, f"Signal skipped: OR body ratio {or_body/or_range:.3f} < {min_or_body_ratio} (doji bar)")
                 side = None
+
+        # volume filter — skip if OR bar volume > threshold × rolling median of prior N bars
+        if side is not None and vol_filter_threshold is not None:
+            hist = state.get("or_vol_history", [])
+            # hist includes today's volume appended at OR recording time; prior N = hist[:-1]
+            prior = hist[:-1]
+            if len(prior) >= vol_filter_window:
+                import statistics
+                median_vol = statistics.median(prior[-vol_filter_window:])
+                current_vol = hist[-1] if hist else 0
+                ratio = current_vol / median_vol if median_vol > 0 else 0
+                if ratio >= vol_filter_threshold:
+                    log(tag, f"Signal skipped: OR vol ratio {ratio:.2f}x >= {vol_filter_threshold}x (high-volume day)")
+                    side = None
+            else:
+                log(tag, f"Vol filter: only {len(prior)} prior bars (need {vol_filter_window}), filter skipped")
 
         if side is not None:
             entry     = float(bar["open"])
@@ -463,12 +523,14 @@ def load_state_closebreak(state_file):
         "waiting_for_closebreak_entry": False,
         "closebreak_side": None,
         "virtual_aum": 25000.0,
+        "or_vol_history": [],   # rolling list of past OR bar volumes for vol filter
     }
 
 
 def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_hour,
                             breakeven_trigger_r, trail_r, trail_r_tight, trail_switch_r,
-                            min_or_body_ratio, close_break_stop_fraction, breakout_window=1):
+                            min_or_body_ratio, close_break_stop_fraction, breakout_window=1,
+                            vol_filter_threshold=None, vol_filter_window=20):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
 
@@ -550,6 +612,11 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
         state["bars_watched"]                 = 0
         state["waiting_for_closebreak_entry"] = False
         state["closebreak_side"]              = None
+        # update rolling OR volume history
+        if vol_filter_threshold is not None:
+            hist = state.get("or_vol_history", [])
+            hist.append(float(bar.get("tick_volume", bar.get("volume", 0))))
+            state["or_vol_history"] = hist[-(vol_filter_window + 1):]
         log(tag, f"OR recorded {today_str}: O={bar['open']:.2f} H={bar['high']:.2f} "
             f"L={bar['low']:.2f} C={bar['close']:.2f}")
 
@@ -560,6 +627,21 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
             if or_body / or_range < min_or_body_ratio:
                 log(tag, f"OR skipped: body ratio {or_body/or_range:.3f} < {min_or_body_ratio} (doji)")
                 state["waiting_for_breakout"] = False
+
+        # volume filter on OR bar
+        if state["waiting_for_breakout"] and vol_filter_threshold is not None:
+            hist = state.get("or_vol_history", [])
+            prior = hist[:-1]
+            if len(prior) >= vol_filter_window:
+                import statistics
+                median_vol = statistics.median(prior[-vol_filter_window:])
+                current_vol = hist[-1] if hist else 0
+                ratio = current_vol / median_vol if median_vol > 0 else 0
+                if ratio >= vol_filter_threshold:
+                    log(tag, f"OR skipped: vol ratio {ratio:.2f}x >= {vol_filter_threshold}x (high-volume day)")
+                    state["waiting_for_breakout"] = False
+            else:
+                log(tag, f"Vol filter: only {len(prior)} prior bars (need {vol_filter_window}), filter skipped")
 
     # --- step 2: watch up to breakout_window bars for a close through OR ---
     elif (state.get("waiting_for_breakout") and
@@ -693,6 +775,8 @@ def main_loop():
                         cfg.get("min_or_body_ratio"),
                         cfg.get("close_break_stop_fraction"),
                         cfg.get("breakout_window", 1),
+                        cfg.get("vol_filter_threshold"),
+                        cfg.get("vol_filter_window", 20),
                     )
                 else:
                     states[tag] = process_bar(
@@ -703,6 +787,8 @@ def main_loop():
                         cfg.get("trail_r_tight"), cfg.get("trail_switch_r", 2.0),
                         cfg.get("trail_steps"),
                         cfg.get("min_or_body_ratio"),
+                        cfg.get("vol_filter_threshold"),
+                        cfg.get("vol_filter_window", 20),
                     )
                 if states[tag]["last_processed_bar"] != last_keys[tag]:
                     save_state(cfg["state_file"], states[tag])

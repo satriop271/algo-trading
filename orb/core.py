@@ -121,10 +121,30 @@ def build_setups(df, cfg):
     min_breakout_body_ratio     = cfg.get("min_breakout_body_ratio", None)  # skip if breakout bar body/range < threshold
     min_breakout_margin         = cfg.get("min_breakout_margin", None)      # close must be >= N pts beyond OR level
     require_breakout_bar_dir    = cfg.get("require_breakout_bar_direction", False)  # breakout bar must close bullish(LONG)/bearish(SHORT)
+    # pullback/retest entry: wait for price to break OR then retrace back to OR level
+    pullback_entry          = cfg.get("pullback_entry", False)
+    pullback_window         = cfg.get("pullback_window", 12)      # max bars to wait for retest after breakout
+    pullback_tolerance      = cfg.get("pullback_tolerance", 0)    # pts beyond OR level still counts as retest
+    min_breakout_excursion  = cfg.get("min_breakout_excursion", 0) # min pts beyond OR before watching for pullback
+    pullback_stop_fraction  = cfg.get("pullback_stop_fraction", None)  # stop = OR_low + frac*OR_range (None = OR edge)
+    fixed_target_r          = cfg.get("fixed_target_r", None)         # exit at fixed R multiple instead of trailing
+    vol_stop_atr_mult       = cfg.get("vol_stop_atr_mult", None)      # stop = entry ± N*daily_ATR instead of OR edge
+    fixed_stop_pts          = cfg.get("fixed_stop_pts", None)         # stop = entry ± N points (fixed, no OR anchor)
+    vol_filter_threshold    = cfg.get("vol_filter_threshold", None)   # skip if OR bar vol > N × rolling median
+    vol_filter_window       = cfg.get("vol_filter_window", 20)        # rolling window (days) for median (shift=1, no look-ahead)
 
     df = df.copy()
     df["_hour"] = df.index.hour
     df["_date"] = df.index.date
+
+    # volume filter: rolling median of OR bar volume (shift=1 = no look-ahead)
+    if vol_filter_threshold is not None:
+        _or_vol = df[df.index.hour == 14]["volume"].groupby(df[df.index.hour == 14].index.date).first()
+        _or_vol.index = pd.to_datetime(_or_vol.index)
+        _vol_median = _or_vol.rolling(vol_filter_window).median().shift(1)
+        _vol_ratio  = (_or_vol / _vol_median).to_dict()  # Timestamp(date) -> ratio
+    else:
+        _vol_ratio = {}
 
     if trail_atr_mult is not None:
         tr = pd.concat([
@@ -167,6 +187,13 @@ def build_setups(df, cfg):
                 continue
 
         day_ts = pd.Timestamp(day)
+        # volume filter: skip if OR bar volume > threshold × rolling median
+        if vol_filter_threshold is not None:
+            _ratio = _vol_ratio.get(day_ts, np.nan)
+            if pd.isna(_ratio) or _ratio >= vol_filter_threshold:
+                rejected += 1
+                continue
+
         atr_val = atr_series.get(day_ts, np.nan) if atr_series is not None else np.nan
         buffer  = atr_buf_mult * atr_val if not pd.isna(atr_val) else 0.0
         if atr_buf_mult > 0 and pd.isna(atr_val):
@@ -274,11 +301,70 @@ def build_setups(df, cfg):
                 continue
             entry_bar    = rest.iloc[1]
             outcome_bars = rest.iloc[2:]
+        elif pullback_entry:
+            # Phase 1: find breakout bar (any bar whose high/low exceeds OR)
+            breakout_idx = None
+            for i, (_, b) in enumerate(rest.iterrows()):
+                if side == 1 and b["high"] > or_high + min_breakout_excursion:
+                    breakout_idx = i; break
+                elif side == -1 and b["low"] < or_low - min_breakout_excursion:
+                    breakout_idx = i; break
+            if breakout_idx is None:
+                rejected += 1; continue
+            # Phase 2: find retest bar — price comes back to OR level within pullback_window bars
+            # Must be a SEPARATE bar from breakout bar (i.e. start from breakout_idx + 1)
+            # AND the breakout bar itself must not already be a retest (require meaningful excursion)
+            brk_bar = rest.iloc[breakout_idx]
+            if side == 1:
+                excursion = brk_bar["high"] - or_high
+            else:
+                excursion = or_low - brk_bar["low"]
+            if excursion < min_breakout_excursion:
+                rejected += 1; continue
+            retest_bar = None
+            retest_idx = None
+            watch_end  = min(breakout_idx + 1 + pullback_window, len(rest))
+            for i in range(breakout_idx + 1, watch_end):
+                b = rest.iloc[i]
+                if side == 1 and b["low"] <= or_high + pullback_tolerance:
+                    retest_bar = b; retest_idx = i; break
+                elif side == -1 and b["high"] >= or_low - pullback_tolerance:
+                    retest_bar = b; retest_idx = i; break
+            if retest_bar is None:
+                rejected += 1; continue
+            # entry = limit at OR high/low (simulated as OR level, filled if retest bar touches it)
+            entry_price_limit = or_high if side == 1 else or_low
+            outcome_bars = rest.iloc[retest_idx + 1:]
+            if len(outcome_bars) < 1:
+                rejected += 1; continue
+            if pullback_stop_fraction is not None:
+                initial_stop = (or_low + pullback_stop_fraction * or_range) if side == 1 \
+                               else (or_high - pullback_stop_fraction * or_range)
+            else:
+                initial_stop = or_low if side == 1 else or_high
+            # use entry_price_limit as entry (limit fill at OR level)
+            stop_dist = abs(entry_price_limit - initial_stop)
+            if stop_dist == 0:
+                rejected += 1; continue
+            if side == 1 and initial_stop >= entry_price_limit:
+                rejected += 1; continue
+            if side == -1 and initial_stop <= entry_price_limit:
+                rejected += 1; continue
+            # fall through with entry/initial_stop/stop_dist/outcome_bars set
+            entry    = entry_price_limit
+            entry_bar = retest_bar
         else:
             entry_bar    = rest.iloc[0]
             outcome_bars = rest.iloc[1:]
 
-        entry = entry_bar["open"]
+        if not pullback_entry:
+            entry = entry_bar["open"]
+        # vol-scaled stop: override initial_stop with entry ± N*daily_ATR
+        if vol_stop_atr_mult is not None and not pd.isna(atr_val):
+            initial_stop = entry - side * vol_stop_atr_mult * atr_val
+        # fixed-point stop: override initial_stop with entry ± N pts
+        if fixed_stop_pts is not None:
+            initial_stop = entry - side * fixed_stop_pts
         # guard: stop must be on the losing side of entry
         if side == 1 and initial_stop >= entry:
             rejected += 1
@@ -312,9 +398,17 @@ def build_setups(df, cfg):
             mae = min(mae, entry - entry_bar["high"])
             stopped_on_entry_bar = True
 
+        target_price = (entry + fixed_target_r * stop_dist * side) if fixed_target_r is not None else None
+
         for _, bar in outcome_bars.iterrows():
             if stopped_on_entry_bar:
                 break
+            # fixed target hit
+            if target_price is not None:
+                if side == 1 and bar["high"] >= target_price:
+                    exit_price = target_price; break
+                elif side == -1 and bar["low"] <= target_price:
+                    exit_price = target_price; break
             if side == 1 and bar["low"] <= current_stop:
                 exit_price = current_stop
                 break

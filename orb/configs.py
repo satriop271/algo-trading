@@ -122,6 +122,32 @@ FRACSTOP_H1 = dict(
     stop_fraction=0.45,
 )
 
+# Volume-filtered variants — skip OR bars with vol > N × 20-day rolling median
+BODYSTEP_VOLFILT_M30 = dict(
+    **TRAIL_STEP_M30,
+    min_or_body_ratio=0.20,
+    vol_filter_threshold=1.5,
+    vol_filter_window=20,
+)
+
+CLOSEBREAK_VOLFILT_M30 = dict(
+    **CLOSE_BREAKOUT_M30,
+    vol_filter_threshold=2.0,
+    vol_filter_window=20,
+)
+
+CLOSEBREAK_VOLFILT_W2_M30 = dict(
+    **CLOSE_BREAKOUT_W2_M30,
+    vol_filter_threshold=2.0,
+    vol_filter_window=20,
+)
+
+CLOSEBREAK_VOLFILT_W3_M30 = dict(
+    **CLOSE_BREAKOUT_W3_M30,
+    vol_filter_threshold=2.0,
+    vol_filter_window=20,
+)
+
 CONFIGS = {
     "trailing_m30":      TRAILING_M30,
     "trail_peak_m30":    TRAIL_PEAK_M30,
@@ -148,4 +174,8 @@ CONFIGS = {
     "close_breakout_w3_m30": CLOSE_BREAKOUT_W3_M30,
     "fracstop_m30":          FRACSTOP_M30,
     "fracstop_h1":           FRACSTOP_H1,
+    "bodystep_volfilt_m30":       BODYSTEP_VOLFILT_M30,
+    "closebreak_volfilt_m30":     CLOSEBREAK_VOLFILT_M30,
+    "closebreak_volfilt_w2_m30":  CLOSEBREAK_VOLFILT_W2_M30,
+    "closebreak_volfilt_w3_m30":  CLOSEBREAK_VOLFILT_W3_M30,
 }
