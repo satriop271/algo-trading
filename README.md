@@ -46,6 +46,18 @@ Runs **4 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base ri
 | **CLOSEBREAK-VOLFILT-M30** | Primary flat-sizing arm | 14:30 close breaks OR → enter 15:00 | OR ± 35% range | 1R → 0.25R at +1R | body ≥ 0.20 + vol < 2.0× + OR ≥ 40pts | flat 1% |
 | **CLOSEBREAK-VOLFILT-V4A-M30** | Primary variable-sizing arm | same as VOLFILT | same | same | same | **2% when dist<20% OR vol>1.3× OR rvol<2.77%, else 1%** |
 
+### Equity curve (2023–2026, log scale)
+
+![Equity curve — all arms vs buy & hold](docs/equity_curve.png)
+
+> All arms started at $25k, 1% base risk per trade. Buy & Hold normalized to same start. Log scale shows growth rate, not absolute dollars. Drawdown panel below the chart shows peak-to-trough % for each arm.
+>
+> **Key reads:**
+> - BODYSTEP-VOLFILT ends highest ($239k, +856%) due to ~2× more trades/yr and fat-tail trailing stop wins
+> - CLOSEBREAK-VOLFILT-V4A ends at $162k with tighter drawdowns and higher Sharpe (3.56 vs 2.53 annualised) — more efficient per unit of risk
+> - Buy & Hold ends at $66k (+166%) — all arms beat it by a wide margin
+> - The 2025–2026 acceleration is visible in all arms; BODYSTEP shows the steepest slope due to two +17R outlier trades in early 2026
+
 ### Backtest results (USTEC M30, 2023–2026, ~3.5 years)
 
 | Arm | N/yr | Sharpe | OOS Sharpe | MaxDD | Exp R | Win% | MCL | Rand beat |
