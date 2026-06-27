@@ -21,7 +21,7 @@ pip install -r requirements.txt
 ### 3. Confirm setup
 
 ```bash
-python -m orb.run --config trailing_m30
+python -m orb.run --config closebreak_volfilt
 ```
 
 If that prints backtest results, the setup is complete.
@@ -35,59 +35,70 @@ python -m orb.live_monitor                  # DRY_RUN=True (default, safe)
 python -m orb.live_monitor --dry-run false  # real orders — only when ready
 ```
 
-Runs **10 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Risk 1%/trade, $25k AUM start.
+Runs **5 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base risk 1%/trade, $25k AUM start.
 
-### Trail-based arms — enter at bar open after OR bar closes
+### Active arms
 
-| Arm | Entry trigger | Stop | Trail | Filter |
-|-----|--------------|------|-------|--------|
-| **CTRL-M30** *(control)* | OR bar direction → next bar open | OR edge | Breakeven lock at +1R | none |
-| **TRAILPEAK-M30** | OR bar direction → next bar open | OR edge | 1R trail behind peak | none |
-| **TIGHTRAIL-M30** | OR bar direction → next bar open | OR edge | 1R trail → 0.25R at +2R | none |
-| **STEPTRAIL-M30** | OR bar direction → next bar open | OR edge | 1R trail → 0.25R at +1.5R | none |
-| **BODYSTEP-M30** | OR bar direction → next bar open | OR edge | 1R trail → 0.25R at +1.5R | OR body/range ≥ 0.20 |
-| **BODYSTEP-VOLFILT-M30** | OR bar direction → next bar open | OR edge | 1R trail → 0.25R at +1.5R | body ≥ 0.20 + vol < 1.5× 20d median |
+| Arm | Role | Entry | Stop | Trail | Filter | Sizing |
+|-----|------|-------|------|-------|--------|--------|
+| **BODYSTEP-VOLFILT-M30** | Trail family reference | OR bar direction → next bar open | OR edge | 1R → 0.25R at +1.5R | body ≥ 0.20 + vol < 1.5× 20d med | flat 1% |
+| **CLOSEBREAK-W1-M30** | Unfiltered CLOSEBREAK reference | 14:30 close breaks OR → enter 15:00 | OR ± 35% range | 1R → 0.25R at +1R | body ≥ 0.20 | flat 1% |
+| **CLOSEBREAK-VOLFILT-M30** | Primary flat-sizing arm | 14:30 close breaks OR → enter 15:00 | OR ± 35% range | 1R → 0.25R at +1R | body ≥ 0.20 + vol < 2.0× + OR ≥ 40pts | flat 1% |
+| **CLOSEBREAK-VOLFILT-V3-M30** | Variable-sizing reference | same as VOLFILT | same | same | same | **2% when dist<20% OR vol>1.3×, else 1%** |
+| **CLOSEBREAK-VOLFILT-V4A-M30** | Primary variable-sizing arm | same as VOLFILT | same | same | same | **2% when dist<20% OR vol>1.3× OR rvol<2.77%, else 1%** |
 
-### Close-breakout arms — wait for a bar to *close* through OR boundary
+### Backtest results (USTEC M30, 2023–2026, ~3.5 years)
 
-| Arm | Breakout window | Stop | Trail | Filter |
-|-----|----------------|------|-------|--------|
-| **CLOSEBREAK-W1-M30** | 14:30 close → enter 15:00 | OR ± 35% range | 1R trail → 0.25R at +1R | body ≥ 0.20 |
-| **CLOSEBREAK-W2-M30** | 14:30 or 15:00 close → enter next | OR ± 35% range | 1R trail → 0.25R at +1R | body ≥ 0.20 |
-| **CLOSEBREAK-W3-M30** | up to 15:30 close → enter next | OR ± 35% range | 1R trail → 0.25R at +1R | body ≥ 0.20 |
-| **CLOSEBREAK-VOLFILT-M30** | 14:30 close → enter 15:00 | OR ± 35% range | 1R trail → 0.25R at +1R | body ≥ 0.20 + vol < 2.0× 20d median |
-
-### Backtest results (USTEC M30, 2023–2026, full available history)
-
-| Arm | N/yr | Sharpe | OOS Sharpe | MaxDD% | Exp R | Win% | MCL | Rand beat |
-|-----|------|--------|-----------|--------|-------|------|-----|-----------|
-| CTRL-M30 | 155 | 1.42 | 1.86 | −27.9% | +0.217R | 24% | 21 | 94% |
-| TRAILPEAK-M30 | 155 | 2.07 | 2.51 | −17.9% | +0.330R | 41% | 21 | 97% |
-| TIGHTRAIL-M30 | 155 | 2.45 | 2.89 | −18.8% | +0.397R | 41% | 21 | 98.5% |
-| STEPTRAIL-M30 | 155 | 2.50 | 2.88 | −18.3% | +0.390R | 41% | 21 | 98.5% |
-| BODYSTEP-M30 | 124 | 3.18 | 3.54 | −13.8% | +0.489R | 45% | 18 | 98.5% |
+| Arm | N/yr | Sharpe | OOS Sharpe | MaxDD | Exp R | Win% | MCL | Rand beat |
+|-----|------|--------|-----------|-------|-------|------|-----|-----------|
 | BODYSTEP-VOLFILT-M30 | 99 | 3.89 | 4.23 | −13.5% | +0.603R | 46% | 19 | 99.5% |
 | CLOSEBREAK-W1-M30 | 73 | 5.31 | 5.53 | −5.0% | +0.430R | 62% | 5 | 99.5% |
-| CLOSEBREAK-W2-M30 | 95 | 4.93 | 4.59 | −6.8% | +0.391R | 62% | 5 | 98.0% |
-| CLOSEBREAK-W3-M30 | 102 | 4.94 | 4.67 | −6.7% | +0.382R | 61% | 5 | 98.0% |
-| **CLOSEBREAK-VOLFILT-M30** | 66 | **5.87** | **5.91** | **−5.3%** | **+0.475R** | **64%** | **5** | **100%** |
+| **CLOSEBREAK-VOLFILT-M30** | 49 | **6.45** | **6.85** | **−4.5%** | **+0.512R** | **67%** | **5** | **98%** |
+| CLOSEBREAK-VOLFILT-V3-M30 | 49† | 3.44 | — | −6.7% | +0.891R | 67% | 5 | 100% |
+| CLOSEBREAK-VOLFILT-V4A-M30 | 49† | 3.56 | — | −8.4% | +0.968R | 67% | 5 | 100% |
 
-All arms positive every year (2023–2026). Concentration risk present in all arms (ORB fat-tail P&L structure — expected). CTRL-M30 is the live reference baseline, not a tradeable strategy.
+† Base trade count is 49/yr. N2x/yr (trades sized at 2%): V3 = 27.7/yr, V4a = 34.0/yr.
 
-## Backtest analysis
+All arms positive every year (2023–2026). Concentration risk present in all arms (ORB fat-tail P&L — expected).
+
+### Sizing signals (V3 / V4a)
+
+2% risk is triggered when **any** of the following conditions are true at entry:
+
+| Signal | Measured on | Threshold | Validated |
+|--------|------------|-----------|-----------|
+| `dist < 20%` | 14:30 breakout bar | Close < 20% of OR range past OR edge | Perm Z=3.07, 99.9% |
+| `vol > 1.3×` | 14:00 OR bar volume | Vol > 1.3× rolling 20d median | Perm Z=1.83, 96.4% |
+| `rvol < 2.77%` *(V4a only)* | 20d annualized std of OR bar returns | Below bottom quartile | Perm Z=3.92, 100% |
+
+### Arms removed (validated, then superseded)
+
+| Arm | Superseded by | Key finding |
+|-----|--------------|-------------|
+| CTRL-M30 | — | 24% WR, MCL=21, MaxDD −27.9%. Breakeven lock alone has no edge. |
+| TRAILPEAK-M30 | TIGHTRAIL → STEPTRAIL | Each trail refinement strictly dominates. |
+| TIGHTRAIL-M30 | STEPTRAIL | Tighten at 1.5R > 2.0R. |
+| STEPTRAIL-M30 | BODYSTEP-VOLFILT | Body filter + vol filter both validated independently. |
+| BODYSTEP-M30 | BODYSTEP-VOLFILT | Vol filter improves Sharpe 3.18→3.89. |
+| CLOSEBREAK-W2-M30 | CLOSEBREAK-W1 | More breakout-window time = worse quality. W1 dominates strictly. |
+| CLOSEBREAK-W3-M30 | CLOSEBREAK-W1 | Same as above. |
+
+---
+
+## Backtest
 
 ```
-python -m orb.run --config trailing_m30
-python -m orb.run --config trailing_h1
+python -m orb.run --config closebreak_volfilt
+python -m orb.run --config bodystep_volfilt
 ```
 
-## Research
+## Research scripts
 
 ```
-python research/all_arms_full_history.py    # all 10 arms on full history
-python research/vol_filter_comparison.py
-python research/h1_strategy_sweep.py
-python research/m15_strategy_sweep.py
+python research/institutional_sweep_all5.py     # 5-signal institutional sweep
+python research/institutional_v4_deepdive.py    # V4a deep-dive validation
+python research/rvol_window_sweep.py            # realized vol window sensitivity
+python research/arm_report.py                   # full edge/expectancy report all arms
 ```
 
 ## Diagnostics
