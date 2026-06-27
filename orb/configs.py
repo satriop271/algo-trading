@@ -134,6 +134,7 @@ CLOSEBREAK_VOLFILT_M30 = dict(
     **CLOSE_BREAKOUT_M30,
     vol_filter_threshold=2.0,
     vol_filter_window=20,
+    min_or_range=40,
 )
 
 CLOSEBREAK_VOLFILT_W2_M30 = dict(
