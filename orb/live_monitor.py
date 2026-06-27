@@ -1,11 +1,12 @@
 """
-Four-arm ORB live monitor (M30, USTEC):
+Five-arm ORB live monitor (M30, USTEC):
 
-  BODYSTEP-VOLFILT-M30       — trail_step_body + vol<1.5x  (99/yr, Sharpe 3.89)
-  CLOSEBREAK-W1-M30          — close-breakout, no vol filter (73/yr, Sharpe 5.31) [reference vs VOLFILT]
-  CLOSEBREAK-VOLFILT-M30     — close-breakout + vol<2.0x + min_or_range=40  (49/yr, Sharpe 6.45) [primary]
-  CLOSEBREAK-VOLFILT-V2-M30  — same as VOLFILT + 2× risk when brk_dist<20% OR range  (reference vs V3)
-  CLOSEBREAK-VOLFILT-V3-M30  — V2 + second boost trigger: vol>1.3× 20d median  (primary+sizing)
+  BODYSTEP-VOLFILT-M30        — trail_step_body + vol<1.5x  (99/yr, Sharpe 3.89)
+  CLOSEBREAK-W1-M30           — close-breakout, no vol filter (73/yr, Sharpe 5.31) [reference vs VOLFILT]
+  CLOSEBREAK-VOLFILT-M30      — close-breakout + vol<2.0x + min_or_range=40  (49/yr, Sharpe 6.45) [primary]
+  CLOSEBREAK-VOLFILT-V2-M30   — same as VOLFILT + 2× risk when brk_dist<20% OR range  (reference vs V3)
+  CLOSEBREAK-VOLFILT-V3-M30   — V2 + second boost trigger: vol>1.3× 20d median  (primary+sizing)
+  CLOSEBREAK-VOLFILT-V4A-M30  — V3 + third boost trigger: 20d realized vol < 2.77% ann  (primary+sizing)
 
 Arms removed after full-history validation confirmed they were superseded:
   CTRL, TRAILPEAK, TIGHTRAIL, STEPTRAIL, BODYSTEP (unfiltered), W2, W3
@@ -135,6 +136,31 @@ STRATEGIES = {
         "state_file":                "orb_state_closebreak_volfilt_v3_m30.json",
         "close_breakout":            True,
     },
+    # V4a: V3 + third independent 2× trigger: 20d annualized realized vol of OR bar returns < 2.77%
+    # Logic: 2× risk if (dist<20%) OR (vol_ratio>1.3×) OR (rvol<2.77%), else 1%
+    # Validated: standalone 100% Z=3.92, V3+ext 95.7% Z=1.73, OOS 3/3 folds, MC 100%
+    "CLOSEBREAK-VOLFILT-V4A-M30": {
+        "timeframe":                 TF_M30,
+        "session_open_hour":         CLOSEBREAK_VOLFILT_M30["session_open_hour"],
+        "end_of_session_hour":       CLOSEBREAK_VOLFILT_M30["end_of_session_hour"],
+        "breakeven_trigger_r":       CLOSEBREAK_VOLFILT_M30["breakeven_trigger_r"],
+        "trail_r":                   CLOSEBREAK_VOLFILT_M30["trail_r"],
+        "trail_r_tight":             CLOSEBREAK_VOLFILT_M30["trail_r_tight"],
+        "trail_switch_r":            CLOSEBREAK_VOLFILT_M30["trail_switch_r"],
+        "min_or_body_ratio":         CLOSEBREAK_VOLFILT_M30["min_or_body_ratio"],
+        "close_break_stop_fraction": CLOSEBREAK_VOLFILT_M30["close_break_stop_fraction"],
+        "breakout_window":           CLOSEBREAK_VOLFILT_M30["breakout_window"],
+        "vol_filter_threshold":      CLOSEBREAK_VOLFILT_M30["vol_filter_threshold"],
+        "vol_filter_window":         CLOSEBREAK_VOLFILT_M30["vol_filter_window"],
+        "min_or_range":              CLOSEBREAK_VOLFILT_M30.get("min_or_range"),
+        "boost_dist_threshold":      0.20,   # dist<20% triggers 2×
+        "boost_vol_threshold":       1.30,   # vol>1.3× also triggers 2×
+        "boost_rvol_threshold":      2.77,   # rvol<2.77% ann also triggers 2× (Q1 of 3.5yr data)
+        "boost_rvol_window":         20,     # rolling window for realized vol computation
+        "boost_risk_multiplier":     2.0,
+        "state_file":                "orb_state_closebreak_volfilt_v4a_m30.json",
+        "close_breakout":            True,
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -227,7 +253,8 @@ def load_state_closebreak(state_file):
         "closebreak_side": None,
         "closebreak_dist": None,   # distance breakout bar closed past OR, as fraction of OR range
         "or_vol_ratio": None,      # OR bar vol / 20d median vol, for V3 boost
-        "virtual_aum": 25000.0, "or_vol_history": [],
+        "or_rvol": None,           # 20d annualized realized vol of OR bar returns, for V4a boost
+        "virtual_aum": 25000.0, "or_vol_history": [], "or_rvol_history": [],
     }
 
 
@@ -397,6 +424,7 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
                             min_or_body_ratio, close_break_stop_fraction, breakout_window=1,
                             vol_filter_threshold=None, vol_filter_window=20, min_or_range=None,
                             boost_dist_threshold=None, boost_vol_threshold=None,
+                            boost_rvol_threshold=None, boost_rvol_window=20,
                             boost_risk_multiplier=2.0):
     bar_time = datetime.utcfromtimestamp(int(bar["time"]))
     bar_key  = bar_time.isoformat()
@@ -465,7 +493,7 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
             "or_recorded_date": today_str,
             "waiting_for_breakout": True, "bars_watched": 0,
             "waiting_for_closebreak_entry": False, "closebreak_side": None,
-            "closebreak_dist": None, "or_vol_ratio": None,
+            "closebreak_dist": None, "or_vol_ratio": None, "or_rvol": None,
         })
         if vol_filter_threshold is not None:
             hist = state.get("or_vol_history", [])
@@ -477,6 +505,17 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
                 median_vol = statistics.median(prior[-vol_filter_window:])
                 current_vol = hist[-1] if hist else 0
                 state["or_vol_ratio"] = current_vol / median_vol if median_vol > 0 else 0
+        if boost_rvol_threshold is not None:
+            import math
+            or_ret = (float(bar["close"]) - float(bar["open"])) / float(bar["open"])
+            rhist  = state.get("or_rvol_history", [])
+            rhist.append(or_ret)
+            state["or_rvol_history"] = rhist[-(boost_rvol_window + 1):]
+            prior_r = rhist[:-1]
+            if len(prior_r) >= boost_rvol_window:
+                import statistics as _st
+                std20 = _st.stdev(prior_r[-boost_rvol_window:])
+                state["or_rvol"] = std20 * math.sqrt(252) * 100   # annualized %
         log(tag, f"OR: O={bar['open']:.2f} H={bar['high']:.2f} L={bar['low']:.2f} C={bar['close']:.2f}")
 
         or_range = state["or_high"] - state["or_low"]
@@ -565,14 +604,17 @@ def process_bar_closebreak(tag, bar, state, session_open_hour, end_of_session_ho
                 # V2/V3 sizing boost: 2× risk when dist<threshold OR vol>threshold
                 dist        = state.get("closebreak_dist") or 1.0
                 vol_ratio   = state.get("or_vol_ratio")
+                or_rvol     = state.get("or_rvol")
                 effective_risk = RISK
                 dist_boost = boost_dist_threshold is not None and dist < boost_dist_threshold
                 vol_boost  = boost_vol_threshold is not None and vol_ratio is not None and vol_ratio > boost_vol_threshold
-                if dist_boost or vol_boost:
+                rvol_boost = boost_rvol_threshold is not None and or_rvol is not None and or_rvol < boost_rvol_threshold
+                if dist_boost or vol_boost or rvol_boost:
                     effective_risk = RISK * boost_risk_multiplier
                     reason_parts = []
                     if dist_boost: reason_parts.append(f"dist={dist:.3f}<{boost_dist_threshold}")
                     if vol_boost:  reason_parts.append(f"vol={vol_ratio:.2f}x>{boost_vol_threshold}x")
+                    if rvol_boost: reason_parts.append(f"rvol={or_rvol:.2f}%<{boost_rvol_threshold}%")
                     log(tag, f"Size boost: {' OR '.join(reason_parts)} → risk={effective_risk:.1%}")
 
                 aum    = state["virtual_aum"]
@@ -659,6 +701,7 @@ def main_loop():
                     cfg.get("vol_filter_threshold"), cfg.get("vol_filter_window", 20),
                     cfg.get("min_or_range"),
                     cfg.get("boost_dist_threshold"), cfg.get("boost_vol_threshold"),
+                    cfg.get("boost_rvol_threshold"), cfg.get("boost_rvol_window", 20),
                     cfg.get("boost_risk_multiplier", 2.0),
                 )
             else:
