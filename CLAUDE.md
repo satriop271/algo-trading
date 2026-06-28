@@ -5,7 +5,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Running
 
 ```
-# Backtest / analysis
+# Backtest — production arms
+python -m orb.run --config bodystep_volfilt_m30
+python -m orb.run --config closebreak_volfilt_m30
+
+# Backtest — reference arms (for comparison only)
 python -m orb.run --config trailing_m30
 python -m orb.run --config trailing_h1
 
@@ -33,7 +37,7 @@ Data flows: `load_mt5_data()` → `build_setups()` → one of the `run_equity_cu
 
 `analyze()` runs walk-forward, random baseline, and concentration check automatically — never call these separately.
 
-`orb/configs.py` holds all variant configs as plain dicts. `TRAILING_M30` and `TRAILING_H1` are the two production configs; everything else is for research. New variants go here as a dict registered in `CONFIGS`, not as a new file.
+`orb/configs.py` holds all variant configs as plain dicts. `TRAILING_M30` and `TRAILING_H1` are base templates (superseded); production configs are `BODYSTEP_VOLFILT_M30` and `CLOSEBREAK_VOLFILT_M30`. New variants go here as a dict registered in `CONFIGS`, not as a new file.
 
 `orb/run.py` is the production backtest entry point. Do not modify its logic without explicit instruction.
 
@@ -63,6 +67,15 @@ Every new strategy variant **must** pass all three checks before being considere
 - The `waiting_for_entry` state flag must be preserved — do not replace it with hour-arithmetic (breaks on M30 where one hour = two bars)
 - `datetime.utcfromtimestamp()` must be used (not `fromtimestamp()`) to match the backtest's UTC convention
 - `session_open_hour` / `end_of_session_hour` come from the config dicts in `configs.py`
-- The monitor runs four arms: `CTRL-M30`, `CTRL-H1` (breakeven-lock, control) and `EXP-M30`, `EXP-H1` (trail-peak, experiment). The control arms are the live reference — do not merge or remove them. The purpose is to confirm whether the trail-peak backtested advantage holds going forward, not to diversify across four independent strategies.
-- Each arm has its own state file (`orb_state_ctrl_m30.json` etc.) — do not share state between arms
-- `peak_price` is stored inside `open_position` in state for trail-peak arms — do not remove it
+- The monitor runs four arms simultaneously on USTEC M30:
+  - `BODYSTEP-VOLFILT-M30`       → state: `orb_state_bodystep_volfilt_m30.json`
+  - `CLOSEBREAK-W1-M30`          → state: `orb_state_closebreak_w1_m30.json`
+  - `CLOSEBREAK-VOLFILT-M30`     → state: `orb_state_closebreak_volfilt_m30.json`
+  - `CLOSEBREAK-VOLFILT-V4A-M30` → state: `orb_state_closebreak_volfilt_v4a_m30.json`
+- Each arm has its own state file — do not share state between arms
+- V4A sizes at 2× when any of: `brk_dist<0.20`, `vol_ratio>1.30`, `rvol<2.77%` (bottom quartile). Boost reason is logged per trade.
+
+## Gotchas
+
+- `load_mt5_data()` prints "Loaded N bars" to stdout. Research scripts that output JSON must write to a file directly — never capture stdout, as it will be polluted.
+- `orb/core.py` uses `contextlib.redirect_stdout` in some paths but not all. When in doubt, write output with `json.dump(out, open(path, 'w'))`.
