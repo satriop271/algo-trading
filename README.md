@@ -58,6 +58,19 @@ Runs **4 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base ri
 > - Buy & Hold ends at $66k (+166%) — all arms beat it by a wide margin
 > - The 2025–2026 acceleration is visible in all arms; BODYSTEP shows the steepest slope due to two +17R outlier trades in early 2026
 
+### Monte Carlo simulation (5,000 paths · 3yr forward · $25k start · 1% base risk)
+
+![Monte Carlo — all arms, percentile bands](docs/mc_chart.png)
+
+> Bootstrap MC: each of the 5,000 paths resamples the arm's actual trade return distribution (with replacement) and runs it forward 3 years at the historical trade frequency. Shaded bands show 5–95th percentile (outer) and 25–75th percentile (inner). Median path is the solid line.
+>
+> **Key reads:**
+> - Every arm: 100% of paths end above $25k starting capital — the edge is robust
+> - BODYSTEP (blue) has the widest fan — more trades/yr means faster compounding but also more sequence-of-returns variance. Median $172k (+588%)
+> - V4A (red) sits just below BODYSTEP at median $126k (+404%) with a much tighter band — the 2× sizing on selective trades lifts the median without widening the distribution much
+> - CLOSEBREAK-W1 and VOLFILT (purple/green) are the safest: VOLFILT median max drawdown is only −4.4%, ruin risk (−20% DD) is 0%
+> - BODYSTEP is the only arm with measurable ruin risk: 1.3% of paths hit a −20% drawdown at some point over 3 years — acceptable at 1% base risk, worth monitoring if sizing up
+
 ### Backtest results (USTEC M30, 2023–2026, ~3.5 years)
 
 | Arm | N/yr | Sharpe | OOS Sharpe | MaxDD | Exp R | Win% | MCL | Rand beat |
