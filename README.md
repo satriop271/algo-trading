@@ -84,6 +84,32 @@ Runs **4 arms** simultaneously on USTEC M30. Session: 14:00–23:00 UTC. Base ri
 
 All arms positive every year (2023–2026). Concentration risk present in all arms (ORB fat-tail P&L — expected).
 
+### Nov 2026 retest & 5-month OOS check (`2026-06-23` → `2026-11-22`, `USTECm` M30, 1.7 pt spread)
+
+True out-of-sample check over 5 untested months during a **−15.84%** `USTECm` selloff (`30,335 → 25,530`). All 4 arms remained profitable (carried primarily by shorts and November trend-day runners):
+
+| Arm | OOS Trades | OOS WR | OOS Exp R | OOS Total R | OOS Return *(1%/R)* | OOS MaxDD | 2023–2026 OOS Sharpe | Rand beat |
+|-----|-----------:|-------:|----------:|------------:|--------------------:|----------:|---------------------:|----------:|
+| **BODYSTEP-VOLFILT-M30** | 51 | 41.2% | +0.418R | +21.3R | +21.8% | −9.0% | 4.04 | 100.0% |
+| **CLOSEBREAK-W1-M30** | 37 | 59.5% | +0.398R | +14.7R | +15.2% | −6.1% | 5.02 | 100.0% |
+| **CLOSEBREAK-VOLFILT-M30** | 33 | 57.6% | +0.347R | +11.5R | +11.5% | −6.1% | 5.73 | 100.0% |
+| **CLOSEBREAK-VOLFILT-V4A-M30** | 33 | 57.6% | +0.395R | +13.0R | +13.0% | −8.9% | — | — |
+
+**Key findings from the Nov 2026 audit:**
+- **`rvol < 2.77%` stayed silent (0/33 triggers)** in the high-vol selloff (`rvol` ranged `3.69%–7.52%`) — confirmed as a feature, not a bug: short rolling windows (`60d` Q25) fired 6 extra trades at `0%` WR (`−5.39R`). Keep static `2.77%` or `roll-252d Q25` (`100%` perm beat, identical `+198.0R`).
+- **Broker symbol & 2021–2022 data note:** Current broker feed uses `USTECm`. In 2020–2023 sessions had 15 M30 bars (`< min_session_bars=16`), which hid 2021–2022; relaxing `min_session_bars=14` unlocks the full 8-year history (`2019–2026`), where `BODYSTEP-VOLFILT` was positive **8/8 years** (`+351.2R`).
+
+### Candidate live portfolio: 50/50 `BODYSTEP-VOLFILT` + `CLOSEBREAK-W1`
+
+> **Note:** May use / try running a simplified **2-arm 50/50 pair (`BODYSTEP-VOLFILT-M30` + `CLOSEBREAK-W1-M30`)** instead of all 4 arms. Daily return correlation between `BODYSTEP` and `CLOSEBREAK-W1` is only **`0.18`** (vs. `0.66–0.95` among the `CLOSEBREAK` variants), so pairing them cuts drawdowns and turns all **8/8 calendar years (`2019–2026`) positive** while keeping fewer filters.
+
+| Allocation (`BS + W1`) | 8yr CAGR *(19–26)* | 8yr MaxDD | 2023–2026 CAGR | 2023–2026 MaxDD | Daily Sharpe *(8yr / 23–26)* | Last 5m OOS | 3yr MC `P(DD>50%)` |
+|------------------------|-------------------:|----------:|---------------:|----------------:|-----------------------------:|------------:|-------------------:|
+| **1% total** (`0.5% + 0.5%`) | +36.7% | −18.7% | +56.5% | −14.3% | 1.76 / 2.41 | +19.5% *(−5.8% DD)* | 0.0% |
+| **2% total** (`1.0% + 1.0%`) | +81.9% | −34.5% | +138.2% | −26.8% | 1.76 / 2.41 | +40.8% *(−11.4% DD)* | 0.0% |
+
+*(Fractional compounding, `1.7` pt spread, `min_session_bars=14`, before live slippage. Keep total risk ≤ 2% — above 3% ruin risk rises sharply.)*
+
 ### Sizing signals (V3 / V4a)
 
 2% risk is triggered when **any** of the following conditions are true at entry:
