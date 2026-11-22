@@ -2,7 +2,7 @@
 TRAILING_M30 = dict(
     symbol="USTEC", timeframe="M30", start_date="2024-01-01",
     min_session_bars=16, min_rest_of_day=10, lookout_bars=40,
-    risk=0.01, max_lev=4, aum_0=25000,
+    risk=0.01, max_lev=4, aum_0=25000, min_stop_pct=0.0015,
     use_trailing_stop=True, breakeven_trigger_r=1.0,
     session_open_hour=14, end_of_session_hour=23,
 )
@@ -10,7 +10,7 @@ TRAILING_M30 = dict(
 TRAILING_H1 = dict(
     symbol="USTEC", timeframe="H1", start_date="2024-01-01",
     min_session_bars=8, min_rest_of_day=5, lookout_bars=20,
-    risk=0.01, max_lev=4, aum_0=25000,
+    risk=0.01, max_lev=4, aum_0=25000, min_stop_pct=0.0015,
     use_trailing_stop=True, breakeven_trigger_r=1.0,
     session_open_hour=14, end_of_session_hour=23,
 )

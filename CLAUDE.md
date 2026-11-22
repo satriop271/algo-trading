@@ -61,6 +61,11 @@ Every new strategy variant **must** pass all three checks before being considere
 - Prints `Concentration check passed` if none flip it
 - A fragile result is not automatically disqualifying, but must be noted and discussed
 
+### 4. Realistic execution constraints (enforced Nov 2026)
+- `min_stop_pct=0.0015` is enforced in `TRAILING_M30` / `TRAILING_H1` (via `build_setups()`) to match `MIN_STOP_PCT` in `live_monitor.py` and prevent tiny pre-market/low-range stops from creating unrealistic 20×–80× leverage R-multiples
+- `max_lev=4` is enforced in `run_equity_curve()` — never evaluate uncapped `1%/R` compounding alone
+- `analyze()` automatically prints a `+5.0` pt round-trip slippage stress check (`slippage_stress_pts`) alongside full-period results
+
 ## Live monitor invariants
 
 - `DRY_RUN` defaults to `True` — never change the default, only override on the command line

@@ -132,6 +132,7 @@ def build_setups(df, cfg):
     fixed_stop_pts          = cfg.get("fixed_stop_pts", None)         # stop = entry ± N points (fixed, no OR anchor)
     vol_filter_threshold    = cfg.get("vol_filter_threshold", None)   # skip if OR bar vol > N × rolling median
     vol_filter_window       = cfg.get("vol_filter_window", 20)        # rolling window (days) for median (shift=1, no look-ahead)
+    min_stop_pct            = cfg.get("min_stop_pct", 0.0)            # skip stops < entry * min_stop_pct (matches live_monitor MIN_STOP_PCT)
 
     df = df.copy()
     df["_hour"] = df.index.hour
@@ -374,6 +375,9 @@ def build_setups(df, cfg):
             continue
         stop_dist = abs(entry - initial_stop)
         if stop_dist == 0:
+            continue
+        if min_stop_pct and stop_dist < entry * min_stop_pct:
+            rejected += 1
             continue
 
         # ATR at entry bar for option 3 trail
@@ -635,6 +639,12 @@ def analyze(setups, df, spread_cost, label, cfg=None, equity_fn=None):
     stats = summary_stats(curve, aum0)
     print(f"Full-period: Final=${stats['final']:,.2f}  CAGR={stats['cagr']*100:.2f}%  "
           f"Sharpe={stats['sharpe']:.3f}  MaxDD={stats['maxdd']*100:.2f}%  Trades={len(trades)}")
+    slip_pts = cfg.get("slippage_stress_pts", 5.0)
+    if slip_pts and slip_pts > 0:
+        s_curve, _ = equity_fn(setups, spread_cost + slip_pts)
+        s_stats = summary_stats(s_curve, aum0)
+        print(f"Slippage stress (+{slip_pts:.1f}pts): Final=${s_stats['final']:,.2f}  CAGR={s_stats['cagr']*100:.2f}%  "
+              f"Sharpe={s_stats['sharpe']:.3f}  MaxDD={s_stats['maxdd']*100:.2f}%")
 
     fragile_at = None
     if len(trades) > 0:

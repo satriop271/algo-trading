@@ -110,6 +110,12 @@ True out-of-sample check over 5 untested months during a **−15.84%** `USTECm` 
 
 *(Fractional compounding, `1.7` pt spread, `min_session_bars=14`, before live slippage. Keep total risk ≤ 2% — above 3% ruin risk rises sharply.)*
 
+### Change notes (Nov 2026)
+
+- **Enforced `min_stop_pct = 0.0015` in backtests (`orb/core.py`, `orb/configs.py`):** Aligned backtests with `MIN_STOP_PCT = 0.0015` in `orb/live_monitor.py` so tiny stops (< 0.15% of price) cannot inflate R-multiples via unrealistic `20×–80×` implied leverage.
+- **Added automatic `+5.0` pt slippage stress check to `analyze()` (`orb/core.py`):** Every backtest now prints a `+5.0` pt round-trip slippage stress row alongside full-period results so real-world fill friction is always visible.
+- **Kept `Fixed 14:00 UTC` over `DST 09:00 NY`:** An audit showed `DST 09:00 NY` appeared stronger uncapped only because `47.1%` of its pre-market stops fell below the `0.15%` stop floor; once `min_stop_pct=0.0015` and `max_lev=4` were enforced, `Fixed 14:00 UTC` outperformed (`+30.0%` vs `+24.6%` CAGR, lower MaxDD) while avoiding 9:30 AM open slippage in Summer.
+
 ### Sizing signals (V3 / V4a)
 
 2% risk is triggered when **any** of the following conditions are true at entry:
